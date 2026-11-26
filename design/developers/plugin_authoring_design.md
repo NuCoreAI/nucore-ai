@@ -278,7 +278,7 @@ Stage 6's device detection.
    (defaulting to `"customparams"`, also serving Stage 4's `key="oauth"` case).
 2. **Full artifact generation** — `plugin_skeleton.py` (deterministic half:
    `render_init`/`render_private_wiring_methods`/`render_main_py`/`render_version_py`,
-   plus always setting `self.data_dir` and, as of this session, sending the profile via
+   plus always setting `self.persist_dir` and, as of this session, sending the profile via
    `updateJsonProfile()` on every startup — see "Current status"); `handlers/scaffold.py`'s
    `generate_plugin_scaffold`, with a six-guard sequence (location confinement; evidence
    required; profile validation, reusing `validate_profile` exactly; override-method/AI-tool-name
@@ -317,16 +317,18 @@ Stage 6's device detection.
    every generated plugin (not just webhook ones), matching this repo's own pinned version.
    Expected to be rare, like `ai_enabled` — most integrations only poll or call out, never receive
    inbound pushed calls.
-8. **File-upload sweep** — `server_entry.fileUpload` creates `data/`, but the host's File Manager
-   upload only produces a bare `CONFIG` event (the full config, nothing about the file). Stage 2's
-   `fileUpload` conditional therefore adds a tool-generated `__sweepUploads` to `__configHandler`
-   (non-blocking lock; recursive walk of `data/` skipping `processed/`/`failed/`; files modified in
-   the last second deferred to a one-shot `threading.Timer` re-sweep; each file passed to the
-   required `handle_file_upload(self, path)` override, then moved to `data/processed/`, or
-   `data/failed/` if the handler raised). `handle_file_upload` is required in `override_bodies`
-   whenever `fileUpload` is true -- a no-op default would sweep every upload away unread -- and
-   `regenerate_plugin_boilerplate` refuses, rather than stubs, when a stored `fileUpload` plugin
-   has no such body.
+8. **File Manager (`fileManager`)** — `server_entry.fileManager` creates `files/` (`self.files_dir`), the
+   folder customers edit, upload to and delete from through eisy-ui's File Manager. It is persisted
+   like `persist/`, but customer-accessible (`persist/` is for persisted state customers must not
+   see). The host reports changes as a `FILES` event -- debounced (1s trailing edge) and batched into
+   one ordered `changes` list of `{op, path, type, newPath?}` (`op`: created/deleted/renamed/moved/
+   modified; `path`: `/`-prefixed, relative to `files/`, the old path for renamed/moved). Stage 2's
+   `fileManager` conditional subscribes `FILES` to a tool-generated `__filesHandler` that forwards
+   the list unchanged to the required `handle_files_changed(self, changes)` override inside a
+   try/except. No sweep, no moving of files -- `files/` belongs to the customer.
+   `handle_files_changed` is required in `override_bodies` whenever `fileManager` is true, and
+   `regenerate_plugin_boilerplate` refuses, rather than stubs, when a stored `fileManager` plugin has
+   no such body.
 9. **OAuth2 token-lifecycle fix** — three bugs in Stage 2's `authorize` conditional, found by
    diffing the generated wiring against the installed `udi_interface` package's own OAuth source
    rather than just its docs. `__customNSHandler` now forwards both `"oauth"` and `"oauthTokens"`

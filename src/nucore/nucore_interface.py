@@ -691,7 +691,7 @@ class NuCoreInterface(ABC):
             developer, author, purchaseOptions, type, path, executable,
             runAs, install, desc, nsdata, oauth, customParams, devd,
             aiPrompt, aiTools, isyAccess, requireEisyui, discover, authorize,
-            fileUpload, shortPoll, longPoll, nsInfoPoll) -- see
+            fileManager, shortPoll, longPoll, nsInfoPoll) -- see
             design/developers/plugin-api.md.
         :return: {"successful": bool, "data": {"nsid": str, ...}} or None if
             failure -- the host assigns nsid; it is never supplied in the

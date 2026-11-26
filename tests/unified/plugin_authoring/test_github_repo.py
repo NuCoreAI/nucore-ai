@@ -62,7 +62,7 @@ async def test_gitignore_created_and_secret_file_excluded_from_first_commit(tmp_
     assert result["committed"] is True
 
     gitignore_text = (plugin_dir / ".gitignore").read_text()
-    for line in (".venv/", "__pycache__/", "*.pyc", "persist/", "data/", ".iox_env"):
+    for line in (".venv/", "__pycache__/", "*.pyc", "persist/", "files/", ".iox_env"):
         assert line in gitignore_text.splitlines()
 
     tracked = _git(plugin_dir, "ls-files").stdout.splitlines()

@@ -65,6 +65,7 @@ from .scaffold import (
     _MAIN_FILENAME,
     _PLUGIN_FILENAME,
     _VERSION_FILENAME,
+    FILE_UPLOAD_REMOVED_ERROR,
     _assemble_plugin_py,
     _class_method_names,
     _context_entry,
@@ -110,18 +111,20 @@ async def regenerate_plugin_boilerplate(
     controller_node_name = f"{project_name.strip()} Controller"
     authorize = bool(server_entry_input.get("authorize"))
     ai_enabled = bool(server_entry_input.get("ai_enabled"))
-    file_upload = bool(server_entry_input.get("fileUpload"))
+    if server_entry_input.get("fileUpload"):
+        return {"error": f"{FILE_UPLOAD_REMOVED_ERROR} (stored in {_GENERATION_INPUTS_FILENAME} at '{location}')"}
+    file_manager = bool(server_entry_input.get("fileManager"))
     webhook_enabled = bool(server_entry_input.get("webhook_enabled"))
     mdns_enabled = bool(server_entry_input.get("mdns_enabled"))
     ai_tool_names = [tool["name"] for tool in (server_entry_input.get("aiTools") or []) if isinstance(tool, dict) and tool.get("name")]
 
     override_bodies = generation_inputs.get("override_bodies") or {}
-    if file_upload and plugin_skeleton.FILE_UPLOAD_OVERRIDE_METHOD not in override_bodies:
+    if file_manager and plugin_skeleton.FILES_OVERRIDE_METHOD not in override_bodies:
         return {
-            "error": f"{_GENERATION_INPUTS_FILENAME} at '{location}' has server_entry.fileUpload true but no stored "
-            f"'{plugin_skeleton.FILE_UPLOAD_OVERRIDE_METHOD}' override body -- regenerate once with "
-            "generate_plugin_scaffold (confirm_overwrite: true) and author handle_file_upload(self, path) first; "
-            "regenerating with a no-op stub would silently sweep every uploaded file into data/processed/"
+            "error": f"{_GENERATION_INPUTS_FILENAME} at '{location}' has server_entry.fileManager true but no stored "
+            f"'{plugin_skeleton.FILES_OVERRIDE_METHOD}' override body -- regenerate once with "
+            "generate_plugin_scaffold (confirm_overwrite: true) and author handle_files_changed(self, changes) first; "
+            "regenerating with a no-op stub would silently ignore every change a customer makes under files/"
         }
     if mdns_enabled and plugin_skeleton.MDNS_OVERRIDE_METHOD not in override_bodies:
         return {
@@ -176,7 +179,7 @@ async def regenerate_plugin_boilerplate(
         node_classes=list(node_classes.keys()),
         authorize=authorize,
         ai_enabled=ai_enabled,
-        file_upload=file_upload,
+        file_manager=file_manager,
         webhook_enabled=webhook_enabled,
         mdns_enabled=mdns_enabled,
         override_bodies=override_bodies,
@@ -209,8 +212,8 @@ async def regenerate_plugin_boilerplate(
         expected_methods.add(plugin_skeleton.WEBHOOK_OVERRIDE_METHOD)
     if mdns_enabled:
         expected_methods.add(plugin_skeleton.MDNS_OVERRIDE_METHOD)
-    if file_upload:
-        expected_methods.add(plugin_skeleton.FILE_UPLOAD_OVERRIDE_METHOD)
+    if file_manager:
+        expected_methods.add(plugin_skeleton.FILES_OVERRIDE_METHOD)
     if custom_typed_params:
         expected_methods.add(plugin_skeleton.CUSTOM_TYPED_DATA_OVERRIDE_METHOD)
     actual_methods = _class_method_names(plugin_py, controller_class) or set()

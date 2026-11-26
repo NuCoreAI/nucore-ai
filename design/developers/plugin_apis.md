@@ -104,7 +104,7 @@ Returns full details for a single installed plugin.
   isTrial: boolean; isLicensed: boolean; expiry: string | null
   version: string; latestVersion: string | null
   shortPoll: number; longPoll: number
-  discover: boolean; authorize: boolean; fileUpload: boolean
+  discover: boolean; authorize: boolean; fileManager: boolean
   push: boolean; isyAccess: boolean; allowIsyAccess: boolean
   aiSupport: boolean; startedAt: string | null
 }
@@ -414,7 +414,7 @@ response (see below); it's only ever supplied in the *URL* for the separate
   requireEisyui?: boolean // true only if this plugin only works under eisyUI; defaults to false
   discover?: boolean
   authorize?: boolean
-  fileUpload?: boolean
+  fileManager?: boolean
   shortPoll?: number
   longPoll?: number
   nsInfoPoll?: number
@@ -489,15 +489,17 @@ Removes the plugin from PG3 entirely (after migration is complete).
 
 ## File Manager
 
-All file manager endpoints operate on the plugin's `data/` directory. This directory only exists
-when the plugin's `server_entry` declares `fileUpload: true`; it's included in the host's plugin
-backup. A plugin that doesn't need customer-facing file uploads has no `data/` directory at all —
-any other on-disk state it needs to persist (and have backed up) belongs in its own `persist/`
-subdirectory instead, which isn't exposed through these endpoints — see
-[Lifecycle and runtime → Stage 2a](plugin_lifecycle_and_runtime.md).
+All file manager endpoints operate on the plugin's `files/` directory. This directory only exists
+when the plugin's `server_entry` declares `fileManager: true`; it's included in the host's plugin
+backup, and customers edit, upload to and delete from it through eisy-ui's File Manager. Each
+batch of changes is also delivered to the plugin as a `FILES` event (see
+[Lifecycle and runtime → Stage 2a](plugin_lifecycle_and_runtime.md)). A plugin that doesn't need
+customer-facing files has no `files/` directory at all — any other on-disk state it needs to persist
+(and have backed up) but that customers shouldn't see belongs in its own `persist/` subdirectory
+instead, which isn't exposed through these endpoints.
 
 ### `GET /api/plugin/:profileNum/filemanager/files`
-Lists the root of the data directory.
+Lists the root of the files directory.
 
 ### `GET /api/plugin/:profileNum/filemanager/files/*`
 Lists a subdirectory. The path after `files/` is the directory id (e.g. `files/subdir`).
@@ -510,21 +512,20 @@ Lists a subdirectory. The path after `files/` is the directory id (e.g. `files/s
 ---
 
 ### `GET /api/plugin/:profileNum/filemanager/info`
-Returns disk usage of the data directory.
+Returns disk usage of the files directory.
 
 **Response:** `[{ used: number }]` (bytes)
 
 ---
 
 ### `POST /api/plugin/:profileNum/filemanager/upload?id=:parentId`
-Uploads a file into the data directory. Max 200 MB.
+Uploads a file into the files directory. Max 200 MB.
 
 **Body:** `multipart/form-data` with field `file`. Optional `name` field overrides the filename.
 
-Notifies the plugin via MQTT after upload using the polyglot.CONFIG event. That event carries the full
-config and **no information about the uploaded file** -- the plugin has to find new files in `data/`
-itself, process them, and discard or move them so the next sweep only sees new ones. Plugins built by
-`generate_plugin_scaffold` do this in the generated `__configHandler` (see
+Notifies the plugin via MQTT with the polyglot.FILES event (debounced 1s, batched: an ordered list of
+`{op, path, type, newPath?}` changes). Plugins built by `generate_plugin_scaffold` receive it in the
+generated `__filesHandler`, which calls their `handle_files_changed(self, changes)` override (see
 [Lifecycle and runtime → Stage 2a](plugin_lifecycle_and_runtime.md)).
 
 ---

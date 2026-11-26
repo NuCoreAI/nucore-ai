@@ -450,12 +450,12 @@ async def test_webhook_enabled_preserved_across_refresh(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_file_upload_sweep_preserved_across_refresh(tmp_path):
+async def test_file_manager_wiring_preserved_across_refresh(tmp_path):
     args = _base_args(
-        server_entry={"name": "AcmePool", "fileUpload": True},
+        server_entry={"name": "AcmePool", "fileManager": True},
         override_bodies={
             "start": 'def start(self):\n    LOGGER.info("custom start")\n',
-            "handle_file_upload": "def handle_file_upload(self, path):\n    LOGGER.info(path)\n",
+            "handle_files_changed": "def handle_files_changed(self, changes):\n    LOGGER.info(changes)\n",
         },
     )
     gen_result = await _generate(tmp_path, args)
@@ -470,21 +470,21 @@ async def test_file_upload_sweep_preserved_across_refresh(tmp_path):
 
     plugin_py = (plugin_dir / "plugin.py").read_text()
     assert plugin_py == before
-    assert "self.__sweepUploads()" in plugin_py
-    assert "def handle_file_upload(self, path):" in plugin_py
+    assert "self.poly.subscribe(self.poly.FILES, self.__filesHandler)" in plugin_py
+    assert "def handle_files_changed(self, changes):" in plugin_py
 
 
 @pytest.mark.asyncio
-async def test_file_upload_without_stored_handler_is_rejected_rather_than_stubbed(tmp_path):
+async def test_file_manager_without_stored_handler_is_rejected_rather_than_stubbed(tmp_path):
     args = _base_args(
-        server_entry={"name": "AcmePool", "fileUpload": True},
-        override_bodies={"handle_file_upload": "def handle_file_upload(self, path):\n    pass\n"},
+        server_entry={"name": "AcmePool", "fileManager": True},
+        override_bodies={"handle_files_changed": "def handle_files_changed(self, changes):\n    pass\n"},
     )
     gen_result = await _generate(tmp_path, args)
     assert "error" not in gen_result
     inputs_path = tmp_path / "acme_pool" / "generation_inputs.json"
     inputs = json.loads(inputs_path.read_text())
-    inputs["override_bodies"].pop("handle_file_upload")
+    inputs["override_bodies"].pop("handle_files_changed")
     inputs_path.write_text(json.dumps(inputs))
     plugin_before = (tmp_path / "acme_pool" / "plugin.py").read_text()
 
@@ -492,7 +492,26 @@ async def test_file_upload_without_stored_handler_is_rejected_rather_than_stubbe
         _FakeNuCoreInterface(), {"location": "acme_pool"}, plugin_output_root=str(tmp_path)
     )
 
-    assert "handle_file_upload" in result["error"]
+    assert "handle_files_changed" in result["error"]
+    assert (tmp_path / "acme_pool" / "plugin.py").read_text() == plugin_before
+
+
+@pytest.mark.asyncio
+async def test_stored_file_upload_is_rejected(tmp_path):
+    gen_result = await _generate(tmp_path, _base_args())
+    assert "error" not in gen_result
+    inputs_path = tmp_path / "acme_pool" / "generation_inputs.json"
+    inputs = json.loads(inputs_path.read_text())
+    inputs["server_entry"]["fileUpload"] = True
+    inputs_path.write_text(json.dumps(inputs))
+    plugin_before = (tmp_path / "acme_pool" / "plugin.py").read_text()
+
+    result = await regenerate_plugin_boilerplate(
+        _FakeNuCoreInterface(), {"location": "acme_pool"}, plugin_output_root=str(tmp_path)
+    )
+
+    assert "fileUpload" in result["error"]
+    assert "fileManager" in result["error"]
     assert (tmp_path / "acme_pool" / "plugin.py").read_text() == plugin_before
 
 

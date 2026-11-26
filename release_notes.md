@@ -1,5 +1,10 @@
 # Release Notes
 
+## 4.3.0 - 2026-11-26
+
+- Add `server_entry.fileManager` to plugin authoring: it creates a `files/` folder (`self.files_dir`) that customers edit, upload to and delete from through eisy-ui's File Manager, and subscribes the generated plugin to the `FILES` event (debounced and batched by the host into an ordered `changes` list of `{op, path, type, newPath?}`), which the generated `__filesHandler` forwards to a required `handle_files_changed(self, changes)` override. `files/` is persisted like `persist/` but, unlike it, customer-accessible; it is excluded from `package_generated_plugin` archives and added to the `.gitignore` lines `setup_github_repo` requires.
+- Remove `server_entry.fileUpload` and everything behind it (the `CONFIG` sweep of `data/`, `self.data_dir`, `handle_file_upload`, the `data/` directory). `generate_plugin_scaffold` and `regenerate_plugin_boilerplate` now reject it with an error pointing at `fileManager`.
+
 ## 4.2.0 - 2026-11-19
 
 - Compact a Claude session by forking the live conversation. The summarizing request now reuses the turn's own system prompt, history and tools (so the already-cached history is read at the cache-read price) with a final instruction to summarize, and the model sees every tool result; on success the entire history is replaced by that one summary. Any other provider, or a fork that fails, keeps the standalone summarizer (oldest turns summarized, newest half-budget kept), which now also sees one line per tool call with a short result excerpt. `/compact-session` passes the connection context through so it can fork too.

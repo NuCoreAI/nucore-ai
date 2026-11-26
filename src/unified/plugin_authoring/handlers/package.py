@@ -8,7 +8,7 @@ known-bad set, rather than only including the exact files
 ``generation_inputs.json`` says were generated. This extends an existing,
 already-reviewed precedent -- ``setup_github_repo``'s
 ``_REQUIRED_GITIGNORE_LINES`` (``.venv/``, ``__pycache__/``, ``*.pyc``,
-``persist/``, ``data/``, ``.iox_env``) is exactly "what must never be
+``persist/``, ``files/``, ``.iox_env``) is exactly "what must never be
 shared from a generated plugin's directory," written for git but equally
 applicable here. An allowlist would silently drop any file a developer
 hand-added to the plugin directory that scaffold didn't generate,
@@ -56,8 +56,8 @@ from ..permissions_refresh import refresh_permissions_after_write
 from ..secret_guard import find_secret
 from .scaffold import (
     _CONTEXT_FILENAME,
-    _DATA_DIRNAME,
     _DEFAULT_VERSION,
+    _FILES_DIRNAME,
     _GENERATION_INPUTS_FILENAME,
     _PERSIST_DIRNAME,
     _SERVER_ENTRY_FILENAME,
@@ -77,7 +77,7 @@ _EXCLUDED_DIRNAMES = {
     ".mypy_cache",
     ".ruff_cache",
     _PERSIST_DIRNAME,
-    _DATA_DIRNAME,
+    _FILES_DIRNAME,
     _TESTS_DIRNAME,
     ".git",
     ".vscode",

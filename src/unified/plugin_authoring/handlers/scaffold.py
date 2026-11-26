@@ -143,8 +143,11 @@ _CONTEXT_FILENAME = "context.md"
 _SOURCES_FILENAME = "sources.md"
 _REQUIREMENTS_FILENAME = "requirements.txt"
 _GENERATION_INPUTS_FILENAME = "generation_inputs.json"
-_DATA_DIRNAME = "data"
+_FILES_DIRNAME = "files"
 _PERSIST_DIRNAME = "persist"
+
+# Shared with handlers/boilerplate.py, which rejects a stored fileUpload the same way.
+FILE_UPLOAD_REMOVED_ERROR = "server_entry.fileUpload is no longer supported -- use server_entry.fileManager"
 _DEFAULT_CONTROLLER_MODULE = "plugin"
 _DEFAULT_CONTROLLER_CLASS = "Controller"
 # Every Controller always reports its own connection status via this one reserved property/editor
@@ -387,7 +390,7 @@ def _assemble_plugin_py(
     node_classes: list[str],
     authorize: bool,
     ai_enabled: bool,
-    file_upload: bool,
+    file_manager: bool,
     webhook_enabled: bool,
     mdns_enabled: bool = False,
     override_bodies: dict[str, str],
@@ -401,9 +404,7 @@ def _assemble_plugin_py(
         "from __future__ import annotations\n\n",
         "import json\n",
         "import os\n",
-        *(["import shutil\n"] if file_upload else []),
         "import threading\n",
-        *(["import time\n"] if file_upload else []),
         "import udi_interface\n\n",
         "LOGGER = udi_interface.LOGGER\n\n\n",
         f"class {controller_class}(udi_interface.Node):\n",
@@ -413,7 +414,7 @@ def _assemble_plugin_py(
             node_classes=node_classes,
             authorize=authorize,
             ai_enabled=ai_enabled,
-            file_upload=file_upload,
+            file_manager=file_manager,
             webhook_enabled=webhook_enabled,
             custom_param_docs=custom_param_docs,
             custom_typed_params=custom_typed_params,
@@ -422,7 +423,7 @@ def _assemble_plugin_py(
         ),
         "\n",
         plugin_skeleton.render_private_wiring_methods(
-            authorize=authorize, file_upload=file_upload, mdns_enabled=mdns_enabled
+            authorize=authorize, file_manager=file_manager, mdns_enabled=mdns_enabled
         ),
         "\n    # --- developer-authored overrides (edit freely; regeneration preserves them) ---\n\n",
     ]
@@ -453,9 +454,9 @@ def _assemble_plugin_py(
             plugin_skeleton.MDNS_OVERRIDE_METHOD
         )
         parts.append(_reindent_method(body) + "\n")
-    if file_upload:
-        body = override_bodies.get(plugin_skeleton.FILE_UPLOAD_OVERRIDE_METHOD) or plugin_skeleton.default_override_method(
-            plugin_skeleton.FILE_UPLOAD_OVERRIDE_METHOD
+    if file_manager:
+        body = override_bodies.get(plugin_skeleton.FILES_OVERRIDE_METHOD) or plugin_skeleton.default_override_method(
+            plugin_skeleton.FILES_OVERRIDE_METHOD
         )
         parts.append(_reindent_method(body) + "\n")
     if custom_typed_params:
@@ -524,7 +525,7 @@ def _validate_override_keys(
     ai_tool_names: list[str],
     webhook_enabled: bool,
     mdns_enabled: bool = False,
-    file_upload_enabled: bool,
+    file_manager_enabled: bool,
     custom_typed_params_enabled: bool,
     new_command_override_names: set[str],
 ) -> str | None:
@@ -539,10 +540,9 @@ def _validate_override_keys(
     non-empty) requires ``CUSTOM_TYPED_DATA_OVERRIDE_METHOD`` present, same
     reasoning as *webhook_enabled* below -- a no-op default there would
     silently discard every value the customer enters in the typed-params
-    config UI. *file_upload_enabled* (``server_entry.fileUpload``) requires
-    ``FILE_UPLOAD_OVERRIDE_METHOD`` present for the same reason: the
-    generated sweep would otherwise move every uploaded file to
-    ``data/processed/`` without anything having read it."""
+    config UI. *file_manager_enabled* (``server_entry.fileManager``) requires
+    ``FILES_OVERRIDE_METHOD`` present for the same reason: a no-op default
+    would silently ignore every change a customer makes under ``files/``."""
     allowed = set(plugin_skeleton.BASE_OVERRIDE_METHODS)
     allowed.update(new_command_override_names)
     if ai_enabled:
@@ -552,8 +552,8 @@ def _validate_override_keys(
         allowed.add(plugin_skeleton.WEBHOOK_OVERRIDE_METHOD)
     if mdns_enabled:
         allowed.add(plugin_skeleton.MDNS_OVERRIDE_METHOD)
-    if file_upload_enabled:
-        allowed.add(plugin_skeleton.FILE_UPLOAD_OVERRIDE_METHOD)
+    if file_manager_enabled:
+        allowed.add(plugin_skeleton.FILES_OVERRIDE_METHOD)
     if custom_typed_params_enabled:
         allowed.add(plugin_skeleton.CUSTOM_TYPED_DATA_OVERRIDE_METHOD)
 
@@ -579,12 +579,12 @@ def _validate_override_keys(
             "responses back as a BONJOUR event, so a plugin that enables mDNS must author "
             "handle_mdns_results(self, results) itself to act on them"
         )
-    if file_upload_enabled and plugin_skeleton.FILE_UPLOAD_OVERRIDE_METHOD not in override_bodies:
+    if file_manager_enabled and plugin_skeleton.FILES_OVERRIDE_METHOD not in override_bodies:
         return (
-            "server_entry.fileUpload is true but override_bodies has no "
-            f"'{plugin_skeleton.FILE_UPLOAD_OVERRIDE_METHOD}' entry -- the host only sends a bare CONFIG "
-            "event after an upload, so a plugin that enables file uploads must author "
-            "handle_file_upload(self, path) itself to process each uploaded file"
+            "server_entry.fileManager is true but override_bodies has no "
+            f"'{plugin_skeleton.FILES_OVERRIDE_METHOD}' entry -- the platform sends a FILES event whenever a "
+            "customer changes anything under files/, so a plugin that enables the File Manager must author "
+            "handle_files_changed(self, changes) itself to act on the ordered list of changes"
         )
     if custom_typed_params_enabled and plugin_skeleton.CUSTOM_TYPED_DATA_OVERRIDE_METHOD not in override_bodies:
         return (
@@ -670,8 +670,8 @@ def _build_server_entry(
         entry["nsdata"] = json.dumps(server_entry["nsdata"])
     if server_entry.get("discover") is not None:
         entry["discover"] = bool(server_entry["discover"])
-    if server_entry.get("fileUpload") is not None:
-        entry["fileUpload"] = bool(server_entry["fileUpload"])
+    if server_entry.get("fileManager") is not None:
+        entry["fileManager"] = bool(server_entry["fileManager"])
     if server_entry.get("isyAccess") is not None:
         entry["isyAccess"] = bool(server_entry["isyAccess"])
     if server_entry.get("requireEisyui") is not None:
@@ -1008,7 +1008,9 @@ async def generate_plugin_scaffold(
 
     authorize = bool(server_entry_input.get("authorize"))
     ai_enabled = bool(server_entry_input.get("ai_enabled"))
-    file_upload = bool(server_entry_input.get("fileUpload"))
+    if server_entry_input.get("fileUpload"):
+        return {"error": FILE_UPLOAD_REMOVED_ERROR}
+    file_manager = bool(server_entry_input.get("fileManager"))
     webhook_enabled = bool(server_entry_input.get("webhook_enabled"))
     mdns_enabled = bool(server_entry_input.get("mdns_enabled"))
     ai_tools = server_entry_input.get("aiTools") or []
@@ -1029,7 +1031,7 @@ async def generate_plugin_scaffold(
         ai_tool_names=ai_tool_names,
         webhook_enabled=webhook_enabled,
         mdns_enabled=mdns_enabled,
-        file_upload_enabled=file_upload,
+        file_manager_enabled=file_manager,
         custom_typed_params_enabled=bool(custom_typed_params),
         new_command_override_names=new_command_override_names,
     )
@@ -1048,7 +1050,7 @@ async def generate_plugin_scaffold(
         node_classes=list(node_classes.keys()),
         authorize=authorize,
         ai_enabled=ai_enabled,
-        file_upload=file_upload,
+        file_manager=file_manager,
         webhook_enabled=webhook_enabled,
         mdns_enabled=mdns_enabled,
         override_bodies=override_bodies,
@@ -1135,8 +1137,8 @@ async def generate_plugin_scaffold(
         expected_methods.add(plugin_skeleton.WEBHOOK_OVERRIDE_METHOD)
     if mdns_enabled:
         expected_methods.add(plugin_skeleton.MDNS_OVERRIDE_METHOD)
-    if file_upload:
-        expected_methods.add(plugin_skeleton.FILE_UPLOAD_OVERRIDE_METHOD)
+    if file_manager:
+        expected_methods.add(plugin_skeleton.FILES_OVERRIDE_METHOD)
     if custom_typed_params:
         expected_methods.add(plugin_skeleton.CUSTOM_TYPED_DATA_OVERRIDE_METHOD)
     actual_methods = _class_method_names(plugin_py, controller_class) or set()
@@ -1268,14 +1270,14 @@ async def generate_plugin_scaffold(
     # persist/, created unconditionally here, outside the overwrite-conflict
     # check, same as context.md above: an existing directory from a prior
     # generation is never something to warn about or touch, only to keep.
-    # self.data_dir only exists when fileUpload is true -- it's the File
-    # Manager API's directory, not a general persistence location, so it's
-    # only created to match.
+    # self.files_dir only exists when fileManager is true -- it's the folder
+    # customers manage through eisy-ui's File Manager (persisted like
+    # persist/, but customer-accessible), so it's only created to match.
     (plugin_dir / _PERSIST_DIRNAME).mkdir(parents=True, exist_ok=True)
     extra_dirs = [f"{_PERSIST_DIRNAME}/"]
-    if file_upload:
-        (plugin_dir / _DATA_DIRNAME).mkdir(parents=True, exist_ok=True)
-        extra_dirs.append(f"{_DATA_DIRNAME}/")
+    if file_manager:
+        (plugin_dir / _FILES_DIRNAME).mkdir(parents=True, exist_ok=True)
+        extra_dirs.append(f"{_FILES_DIRNAME}/")
 
     permissions_refresh_error = await refresh_permissions_after_write(nucore_interface)
     files_changed_notify_error = await notify_files_changed(

@@ -47,12 +47,12 @@ WEBHOOK_OVERRIDE_METHOD = "handle_webhook"
 # response the platform sends back after search_mdns()/poly.bonjour() is called.
 MDNS_OVERRIDE_METHOD = "handle_mdns_results"
 
-# The one file-upload override, present only when server_entry.fileUpload is true -- listed
+# The one File Manager override, present only when server_entry.fileManager is true -- listed
 # separately from BASE_OVERRIDE_METHODS for the same reason as WEBHOOK_OVERRIDE_METHOD, and
-# required for the same reason too: the host's File Manager upload only sends a bare CONFIG
-# event (the full config, nothing about the file), so a no-op default would silently let every
-# uploaded file be swept into processed/ unread. Receives one absolute path per uploaded file.
-FILE_UPLOAD_OVERRIDE_METHOD = "handle_file_upload"
+# required for the same reason too: a plugin that enables the File Manager exists to react to
+# customer changes under files/, and a no-op default would silently ignore every one. Receives
+# the FILES event's ordered `changes` list (see render_private_wiring_methods).
+FILES_OVERRIDE_METHOD = "handle_files_changed"
 
 # The one customTypedParams-wiring override, present only when custom_typed_params was given
 # (generate_plugin_scaffold's own top-level input, not a server_entry field -- see
@@ -124,7 +124,7 @@ def render_init(
     node_classes: list[str],
     authorize: bool,
     ai_enabled: bool,
-    file_upload: bool,
+    file_manager: bool,
     webhook_enabled: bool,
     controller_address: str,
     controller_node_name: str,
@@ -148,17 +148,20 @@ def render_init(
     ``self.persist_dir`` is always set, next to this plugin's own files -- any
     override body that needs to persist something beyond ``customParams``/
     ``customData`` (a local cache, session tokens, etc.) writes it under
-    there, never loose in the plugin's own directory; it's included in the
-    host's plugin backup the same as ``data/`` below. ``self.data_dir`` is
-    only set when *file_upload* (``server_entry.fileUpload``) is true -- it's
-    the directory the host's File Manager API/UI operate on, not a general
-    persistence location. ``generate_plugin_scaffold`` creates whichever
-    directories apply on disk at generation time; the ``makedirs`` calls here
-    are just a runtime safety net in case either is ever missing.
+    there, never loose in the plugin's own directory; it's persisted (included
+    in the host's plugin backup) but not accessible to customers.
+    ``self.files_dir`` is only set when *file_manager*
+    (``server_entry.fileManager``) is true -- it's also persisted, but it's
+    the directory customers themselves edit, upload to and delete from through
+    eisy-ui's File Manager, and the host reports each batch of changes there
+    as a ``FILES`` event (subscribed here, handled by ``__filesHandler`` in
+    ``render_private_wiring_methods``). ``generate_plugin_scaffold`` creates
+    whichever directories apply on disk at generation time; the ``makedirs``
+    calls here are just a runtime safety net in case either is ever missing.
 
     When *custom_param_docs* is given, a ``self.poly.setCustomParamsDoc(...)``
     call (see ``render_custom_param_docs_call``) is emitted right after
-    ``persist_dir``/``data_dir`` setup -- see that function for why this is
+    ``persist_dir``/``files_dir`` setup -- see that function for why this is
     its own separately-authored rich-text input, not something derived
     from ``customParams``' own minimal ``{field_name: value}`` map.
 
@@ -243,13 +246,11 @@ def render_init(
         "        self.configDone = threading.Condition()",
         "        self.configDoneAlready = False",
     ]
-    if file_upload:
+    if file_manager:
         lines.extend(
             [
-                "        self.data_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), \"data\")",
-                "        os.makedirs(self.data_dir, exist_ok=True)",
-                "        self.uploadSweepLock = threading.Lock()",
-                "        self.uploadSweepRequested = False",
+                "        self.files_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), \"files\")",
+                "        os.makedirs(self.files_dir, exist_ok=True)",
             ]
         )
     custom_param_docs_call = render_custom_param_docs_call(custom_param_docs)
@@ -299,6 +300,8 @@ def render_init(
         lines.append("        self.poly.subscribe(self.poly.OAUTH, self.__oauthHandler)")
     if ai_enabled:
         lines.append(f"        self.poly.subscribe(self.poly.CUSTOMREQUEST, self.{AI_REQUEST_OVERRIDE_METHOD})")
+    if file_manager:
+        lines.append("        self.poly.subscribe(self.poly.FILES, self.__filesHandler)")
     if webhook_enabled:
         lines.append(f"        self.poly.subscribe(self.poly.WEBHOOK, self.{WEBHOOK_OVERRIDE_METHOD})")
         lines.append("        self.poly.webhookStart()")
@@ -306,59 +309,7 @@ def render_init(
     return "\n".join(lines) + "\n"
 
 
-_UPLOAD_SWEEP_METHODS = '''    def __sweepUploads(self):
-        if not self.uploadSweepLock.acquire(blocking=False):
-            self.uploadSweepRequested = True
-            return
-        try:
-            self.uploadSweepRequested = False
-            skipped = (os.path.join(self.data_dir, "processed"), os.path.join(self.data_dir, "failed"))
-            deferred = False
-            for root, dirs, files in os.walk(self.data_dir):
-                dirs[:] = [d for d in dirs if os.path.join(root, d) not in skipped]
-                for filename in sorted(files):
-                    path = os.path.join(root, filename)
-                    try:
-                        if time.time() - os.path.getmtime(path) < 1:
-                            deferred = True
-                            continue
-                    except OSError:
-                        continue
-                    self.__handleUploadedFile(path)
-            if deferred:
-                timer = threading.Timer(1.5, self.__sweepUploads)
-                timer.daemon = True
-                timer.start()
-        except Exception as ex:
-            LOGGER.error("%s: upload sweep failed: %s", self.name, ex)
-        finally:
-            self.uploadSweepLock.release()
-        if self.uploadSweepRequested:
-            self.__sweepUploads()
-
-    def __handleUploadedFile(self, path):
-        relpath = os.path.relpath(path, self.data_dir)
-        outcome = "processed"
-        try:
-            self.handle_file_upload(path)
-        except Exception as ex:
-            LOGGER.error("%s: handling uploaded file %s failed: %s", self.name, relpath, ex)
-            outcome = "failed"
-        if not os.path.exists(path):
-            return
-        dest = os.path.join(self.data_dir, outcome, relpath)
-        if os.path.exists(dest):
-            stem, ext = os.path.splitext(dest)
-            dest = "%s.%d%s" % (stem, int(time.time() * 1000), ext)
-        try:
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            shutil.move(path, dest)
-        except OSError as ex:
-            LOGGER.error("%s: could not move uploaded file %s to %s: %s", self.name, relpath, outcome, ex)
-'''
-
-
-def render_private_wiring_methods(*, authorize: bool, file_upload: bool = False, mdns_enabled: bool = False) -> str:
+def render_private_wiring_methods(*, authorize: bool, file_manager: bool = False, mdns_enabled: bool = False) -> str:
     """The private (name-mangled, ``__``-prefixed) wiring methods every
     ``subscribe()`` call in ``render_init`` actually points at -- unchanged
     across every generated plugin, so there is nothing LLM-authored here.
@@ -402,15 +353,18 @@ def render_private_wiring_methods(*, authorize: bool, file_upload: bool = False,
     ``getAccessToken()`` permanently raising ``ValueError`` even after a
     real, successful authentication.
 
-    When *file_upload* (``server_entry.fileUpload``), ``__configHandler``
-    additionally calls ``__sweepUploads`` after ``processConfig``. The host's
-    File Manager upload sends only a bare ``CONFIG`` event (the full config,
-    no information about the file), so the plugin has to find new files in
-    ``self.data_dir`` itself: each one is handed to ``handle_file_upload``
-    and then moved to ``data/processed/`` (or ``data/failed/`` if the
-    handler raised), so the next sweep only ever sees new files. A file
-    modified in the last second is deferred to a one-shot re-sweep rather
-    than skipped, since ``CONFIG`` can arrive right as the upload finishes.
+    When *file_manager* (``server_entry.fileManager``), a ``__filesHandler``
+    is added for the ``FILES`` event eisy-ui's File Manager triggers when a
+    customer uploads, modifies, renames, moves, creates or deletes anything
+    under ``files/``. The host debounces (1s trailing edge) and batches, so
+    the single ``changes`` argument is an ordered list of ``{op, path, type,
+    newPath?}`` dicts (``op``: ``created``/``deleted``/``renamed``/``moved``/
+    ``modified``; ``path``: ``/``-prefixed, relative to ``files/``, the old
+    path for ``renamed``/``moved``; ``type``: ``file``/``folder``). It is
+    handed unchanged to the required ``handle_files_changed`` override, inside
+    a try/except so a bug there is logged rather than killing the event
+    thread. Nothing is swept, moved or deleted -- ``files/`` belongs to the
+    customer.
 
     When *mdns_enabled* (``server_entry.mdns_enabled``), the plugin gets two
     things: ``search_mdns(service_type, subtypes, protocol)``, a thin wrapper
@@ -466,10 +420,17 @@ def render_private_wiring_methods(*, authorize: bool, file_upload: bool = False,
 ''',
         '''    def __configHandler(self, config):
         self.processConfig(config)
-''' + ('        self.__sweepUploads()\n' if file_upload else ''),
+''',
     ])
-    if file_upload:
-        methods.append(_UPLOAD_SWEEP_METHODS)
+    if file_manager:
+        methods.append(
+            '''    def __filesHandler(self, changes):
+        try:
+            self.handle_files_changed(changes)
+        except Exception as ex:
+            LOGGER.error("%s: handling files changes failed: %s", self.name, ex)
+'''
+        )
     if authorize:
         methods.append(
             '''    def __configDoneHandler(self):

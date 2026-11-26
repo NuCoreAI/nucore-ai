@@ -66,9 +66,9 @@ def _write_full_plugin_dir(tmp_path, *, name="Acme Pool", version="1.2.3", gener
     persist_dir.mkdir()
     (persist_dir / "session.json").write_text("{}\n")
 
-    data_dir = plugin_dir / "data"
-    data_dir.mkdir()
-    (data_dir / "upload.bin").write_bytes(b"\x00")
+    files_dir = plugin_dir / "files"
+    files_dir.mkdir()
+    (files_dir / "upload.bin").write_bytes(b"\x00")
 
     pytest_cache_dir = plugin_dir / ".pytest_cache"
     pytest_cache_dir.mkdir()
@@ -143,7 +143,7 @@ async def test_happy_path_includes_expected_files_excludes_the_rest(tmp_path):
         "__pycache__/plugin.cpython-312.pyc",
         "tests/test_plugin.py",
         "persist/session.json",
-        "data/upload.bin",
+        "files/upload.bin",
         "plugin_9.cert",
         ".pytest_cache/CACHEDIR.TAG",
     }

@@ -186,19 +186,25 @@ specifically asking which product or OS they're running. Never hedge or guess ab
     same `configDone` wait `start()`'s override is -- `handle_webhook` can fire at any time once the
     plugin process is up, before `CONFIG`/`CUSTOMPARAMS`/`CONFIGDONE` have ever arrived. Don't write
     it assuming customParams or discovered nodes are already available.
-  - For a `fileUpload` plugin specifically: the host's File Manager does **not** tell the plugin
-    which file arrived -- an upload only produces a bare `CONFIG` event carrying the full config.
-    The tool-generated `__configHandler` therefore calls `processConfig(config)` and then sweeps
-    `self.data_dir` (subfolders included) itself: every file found there is passed to your
-    required `handle_file_upload(self, path)` override, one call per file (`path` is absolute),
-    and is then moved to `data/processed/` -- or `data/failed/` if your handler raised -- so the
-    next `CONFIG` only ever sees new files. Don't scan `data_dir` from `processConfig`, and don't
-    use `CONFIG`'s payload to guess what was uploaded. Write `handle_file_upload` to process just
-    the one file it is given; it may delete or move the file itself (the sweep then leaves it
-    alone), but doesn't have to. It runs on `udi_interface`'s event thread, so hand long-running
-    work to a worker thread. Like `CONFIG` itself it can fire before `start()` has run (files
-    uploaded while the plugin was down are swept on the first `CONFIG` after boot), so don't
-    assume `start()`-time state exists.
+  - For a `fileManager` plugin specifically: eisy-ui's File Manager lets customers edit, upload and
+    delete files under `self.files_dir` (a `files/` subdirectory), and the host reports each change
+    to the plugin as a `FILES` event. The tool-generated `__filesHandler` hands that event's single
+    argument straight to your required `handle_files_changed(self, changes)` override. The host
+    debounces (1s trailing edge) and batches, so `changes` is an **ordered log** of everything since
+    the last notification, each entry a dict: `op` (`created`, `deleted`, `renamed`, `moved` or
+    `modified` -- `modified` means an existing file was overwritten and only applies to files),
+    `path` (a `/`-prefixed path relative to the `files/` root, e.g. `/img/a.png`; for `renamed`/
+    `moved` it is the OLD path), `type` (`file` or `folder`), and `newPath` (present only for
+    `renamed`/`moved`). Build a real path with `os.path.join(self.files_dir, path.lstrip("/"))`.
+    Replay the list in order: three `created` files followed by a `renamed` of one of them arrive
+    in one batch, and by the time your handler runs the original name no longer exists. Likewise
+    anything `deleted`, `renamed` or `moved` is gone from its old `path`. Nothing is swept, moved
+    or deleted for you -- `files/` belongs to the customer, so never delete or rewrite their files
+    unless the plugin's spec says to. `handle_files_changed` runs on `udi_interface`'s event thread
+    (hand long-running work to a worker thread), and like any event it can fire before `start()`
+    has run, so don't assume `start()`-time state exists. Files already sitting in `files/` from
+    before the plugin started produce no event; read the directory yourself in `start()` if the
+    plugin needs them.
 
 - **Using `nucore-ai` itself as a dependency, for reach beyond the plugin's own nodes.** A plugin
   isn't limited to `udi_interface`'s own node model. Treat `nucore-ai` as an ordinary third-party
@@ -450,12 +456,15 @@ no single tool's schema can state on its own.
    - **Filesystem-level persistence -- a separate mechanism from the `Custom` class above.**
      `self.persist_dir` (a `persist/` subdirectory, always created, included in the host's plugin
      backup) is where anything a generated plugin needs to persist beyond `customParams`/
-     `customData` belongs. `self.data_dir` (a `data/` subdirectory) is only created when
-     `server_entry.fileUpload` is `true` -- it's the directory the host's File Manager API/UI
-     operate on, not a general persistence location; don't write ordinary runtime state there even
-     when it happens to exist. Customer uploads are picked up by the generated sweep described in
-     the startup-order bullet above (`handle_file_upload`, required whenever `fileUpload` is
-     true); `data/processed/` and `data/failed/` are that sweep's own output directories.
+     `customData` belongs, and customers never see it. `self.files_dir` (a `files/` subdirectory) is only created when
+     `server_entry.fileManager` is `true`. It is persisted the same way, but it is also what
+     customers see and edit in eisy-ui's File Manager. So the rule is: state the plugin keeps for
+     itself and customers should not see or touch -> `persist/`; files that must be persisted
+     AND that customers should be able to see, add, edit or delete -> `files/` (set
+     `fileManager`; the plugin is told about their changes through the `FILES` event, via the
+     required `handle_files_changed` override described in the startup-order bullet above). Don't
+     put ordinary runtime state in `files/`. Existing plugins may still carry a legacy `fileUpload`
+     flag and a `data/` folder; the tools reject `fileUpload`, so use `fileManager` instead.
    - **Validating node names/addresses.** Before constructing a device `Node` and calling
      `self.poly.addNode(...)` in a `discover()`/`start()` override body, run any dynamically
      derived name/address (from a discovered device's hostname, serial number, etc.) through

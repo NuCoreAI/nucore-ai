@@ -64,7 +64,7 @@ _REQUIRED_GITIGNORE_LINES = [
     "__pycache__/",
     "*.pyc",
     "persist/",
-    "data/",
+    "files/",
     ".iox_env",  # vscode_debug.py's _IOX_ENV_FILENAME -- holds the live PG3INIT secret.
 ]
 _DEFAULT_AUTHOR_NAME = "NuCore Plugin Author"
