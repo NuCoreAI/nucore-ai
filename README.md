@@ -64,8 +64,8 @@ for the same session are serialized rather than racing each other. See `src/unif
 "Session history across connections" section for the mechanism. Add `--session-persist-dir`
 to also survive a full process restart and manage multiple named sessions per user
 (`/new-session`, `/sessions`, `/load-session`, `/rename-session`, `/delete-session`,
-`/delete-all-sessions`, `/compact-session`, `/session-stats`) -- see
-that file's "Persisted sessions" section.
+`/delete-all-sessions`, `/compact-session`, `/session-stats`, `/attachments`,
+`/remove-attachment`) -- see that file's "Persisted sessions" and "File attachments" sections.
 
 ```shell
 python -m unified.run_unified_runtime \
@@ -342,12 +342,13 @@ python -m unified.run_unified_runtime \
 | `--plugin-output-root` | Allowed root directory for generated plugin scaffolds (the `plugin_authoring` tool set). No default, no runtime-config fallback. Required when `nucore_runtime.plugin_authoring.enabled` is `true`; ignored otherwise |
 | `--old-plugin-output-root` | Previous `--plugin-output-root` location to migrate from, automatically, on this startup -- no prompts, no dry-run. A no-op once the path no longer exists (a prior successful migration renames it to `<path>.old` as its completion marker); a partial failure leaves it untouched and retries on the next restart. See `src/unified/plugin_output_root_migration.py` |
 | `--session-persist-dir` | Directory to persist per-user conversation history (customer/developer modes kept separate, each supporting multiple named sessions) and last-active mode in. No default, no runtime-config fallback -- everything is in-memory-only for the process's lifetime unless this is set. Only meaningful in `--websocket-port`/`--websocket-host` server mode |
+| `--attachment-inbox-dir` | Folder watched for files a customer uploads to attach to their chat session (for eisy-ai, the plugin's File Manager folder). Each file is converted to text, attached to the most recently active signed-in connection's current session, and removed from the folder; a rescan runs on every chat turn and whenever the host calls `unified.attachment_inbox.notify_uploaded_files()`. Needs `--session-persist-dir` (attachments live with their session; without it they're disabled with a warning). Needs the optional `attachments` extra for PDF/Word/Excel (`pip install "nucore-ai[attachments]"`) |
 
 Everything else -- which tool set(s) are enabled, `search_engine`/`search_engine_api_key`,
 per-profile `stream`/`max_iterations` -- lives in the runtime config file only (see
 `runtime_config.example.json` and `design/developers/merged-toolsets.md`); there is no CLI
 override for any of it. `--preferences-dir`/`--prompt-log-file`/`--plugin-output-root`/
-`--old-plugin-output-root`/`--session-persist-dir` are the deliberate opposite: CLI-only, never
+`--old-plugin-output-root`/`--session-persist-dir`/`--attachment-inbox-dir` are the deliberate opposite: CLI-only, never
 read from the config file
 even if present there -- the config file holds settings a customer could reasonably supply
 (model, temperature, which tool sets are enabled, ...), while where preferences/logs/session
@@ -525,6 +526,12 @@ Beyond device/group/routine/variable command-and-control, the unified runtime su
   the web -- each returns a link for the customer to finish there. `plugin_ops` starts, stops, or
   restarts an installed plugin's own service -- the only way to do that; `restart_core_service`
   covers core services instead.
+- **File attachments** -- a customer can attach text/Markdown/JSON/log/CSV files, Word, Excel and
+  PDF documents, and (with a vision-capable model) images to a chat session. Files are converted to
+  text and stored with the session -- deleted with it -- and the model reads them with the
+  `read_attachment` tool; images and PDF pages are sent natively, once, to models that can view
+  them (`supports_images`/`supports_pdf` per profile in `runtime_config.md`). See
+  `src/unified/README.md`'s "File attachments" section.
 - **Reliability** -- a fabrication guard flags (and, optionally, retries) a reply that claims a
   tool-mediated action completed when no tool was actually called that turn, across every tool
   with no per-tool maintenance. Controlled by the `fabrication_guard_mode`/`max_fabrication_retries`

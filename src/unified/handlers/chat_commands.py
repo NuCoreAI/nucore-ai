@@ -53,7 +53,7 @@ _SESSION_COMMANDS = [
         "usage": "/sessions",
         "description": (
             "Lists the customer's saved sessions in the current mode as a table (id, name, "
-            "description), marking which one is current."
+            "description, including how many files are attached), marking which one is current."
         ),
     },
     {
@@ -108,6 +108,20 @@ _SESSION_COMMANDS = [
             "system prompt, tools and conversation history -- plus the tokens and cache hits "
             "of its recent requests and the session's totals."
         ),
+    },
+    {
+        "command": "/attachments",
+        "usage": "/attachments",
+        "description": (
+            "Lists the files attached to the current session. Files are attached by uploading "
+            "them in the File Manager for this plugin; they stay with the session and are "
+            "deleted when it is."
+        ),
+    },
+    {
+        "command": "/remove-attachment",
+        "usage": "/remove-attachment <id>",
+        "description": "Removes one attached file from the current session by its id (see /attachments).",
     },
 ]
 

@@ -6,9 +6,18 @@ from typing import Any
 
 import httpx
 from utils import get_logger
+from ..attachment_blocks import caps_from_llm_config, expand_content, has_refs
 from .base_adapter import LLMAdapter, ToolCall, ToolSpec, stringify_tool_result
 
 logger = get_logger(__name__)
+
+
+def _gemini_text_part(text: str) -> dict[str, Any]:
+    return {"text": text}
+
+
+def _gemini_native_part(ref: dict[str, Any], data: str) -> dict[str, Any]:
+    return {"inlineData": {"mimeType": ref["media_type"], "data": data}}
 
 
 async def _raise_for_status_with_body(response: httpx.Response) -> None:
@@ -217,7 +226,12 @@ class GeminiAdapter(LLMAdapter):
                 contents.append({"role": gemini_role, "parts": gemini_parts})
                 continue
             gemini_role = "model" if role == "assistant" else "user"
-            contents.append({"role": gemini_role, "parts": [{"text": msg.get("content", "")}]})
+            content = msg.get("content", "")
+            if has_refs(content):
+                parts = expand_content(content, caps_from_llm_config(cfg), _gemini_native_part, _gemini_text_part)
+                contents.append({"role": gemini_role, "parts": parts})
+                continue
+            contents.append({"role": gemini_role, "parts": [{"text": content}]})
 
         payload: dict[str, Any] = {
             "contents": contents,

@@ -3,6 +3,10 @@
 
 pytest
 pytest-asyncio
+# File attachment converters (optional at runtime -- see pyproject.toml's "attachments" extra).
+pypdf
+python-docx
+openpyxl
 # Pinned below 4.18 to avoid pulling in `referencing`'s Rust extension (rpds-py) --
 # on platforms with no prebuilt wheel for it, pip falls back to compiling the whole
 # maturin/rpds-py toolchain from source, which is a heavy, slow ask for a dev-only

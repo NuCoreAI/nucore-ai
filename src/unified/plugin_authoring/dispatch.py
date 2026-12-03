@@ -27,7 +27,7 @@ from nucore import NuCoreInterface
 from utils import get_logger
 
 from ..dispatch import ToolHandler
-from ..handlers import plugin_management, shell
+from ..handlers import attachments, plugin_management, shell
 from .evidence_ledger import EvidenceLedger
 from .handlers import (
     boilerplate,
@@ -62,6 +62,7 @@ TOOL_HANDLERS: dict[str, ToolHandler] = {
     "detect_usb_device": device_detection.detect_usb_device,
     "mdns_search": mdns.mdns_search,
     "delete_plugin": plugin_management.delete_plugin,
+    "read_attachment": attachments.read_attachment,
 }
 
 

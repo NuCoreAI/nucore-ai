@@ -3,8 +3,19 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from ..attachment_blocks import AttachmentCaps, caps_from_llm_config, expand_content, flatten_content, has_refs
 from .base_adapter import ToolCall, ToolSpec, stringify_tool_result
-from .openai_adapter import OpenAIAdapter, _usage_dict
+from .openai_adapter import OpenAIAdapter, _data_url, _usage_dict
+
+
+def _responses_text_block(text: str) -> dict[str, Any]:
+    return {"type": "input_text", "text": text}
+
+
+def _responses_native_block(ref: dict[str, Any], data: str) -> dict[str, Any]:
+    if ref["kind"] == "pdf":
+        return {"type": "input_file", "filename": ref["name"], "file_data": _data_url(ref, data)}
+    return {"type": "input_image", "image_url": _data_url(ref, data)}
 
 
 class OpenAIResponsesAdapter(OpenAIAdapter):
@@ -53,7 +64,7 @@ class OpenAIResponsesAdapter(OpenAIAdapter):
         """
         cfg = dict(config or {})
         model = cfg.get("model") or "gpt-4.1-mini"
-        instructions, input_items = self._split_messages_for_responses(messages)
+        instructions, input_items = self._split_messages_for_responses(messages, caps_from_llm_config(cfg))
         kwargs: dict[str, Any] = {"model": model, "input": input_items}
         if instructions:
             kwargs["instructions"] = instructions
@@ -135,7 +146,7 @@ class OpenAIResponsesAdapter(OpenAIAdapter):
         }
 
     def _split_messages_for_responses(
-        self, messages: list[dict[str, Any]]
+        self, messages: list[dict[str, Any]], caps: AttachmentCaps | None = None
     ) -> tuple[str, list[dict[str, Any]]]:
         """Split the canonical ``messages`` list into Responses'
         ``(instructions, input)`` pair.
@@ -165,10 +176,21 @@ class OpenAIResponsesAdapter(OpenAIAdapter):
 
             role = str(msg.get("role") or "user")
             content = msg.get("content", "")
+            if role == "user" and has_refs(content) and caps is not None and (caps.images or caps.pdf):
+                input_items.append(
+                    {
+                        "type": "message",
+                        "role": "user",
+                        "content": expand_content(content, caps, _responses_native_block, _responses_text_block),
+                    }
+                )
+                continue
             if content is None:
                 content_text = ""
             elif isinstance(content, str):
                 content_text = content
+            elif has_refs(content):
+                content_text = flatten_content(content)
             else:
                 try:
                     content_text = json.dumps(content, ensure_ascii=False)

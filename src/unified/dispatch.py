@@ -8,6 +8,7 @@ from nucore import NuCoreInterface
 from utils import get_logger
 
 from .handlers import (
+    attachments,
     chat_commands,
     command_control_status,
     diagnostics,
@@ -68,6 +69,7 @@ TOOL_HANDLERS: dict[str, ToolHandler] = {
     "run_shell_command": shell.run_shell_command,
     "get_time_info": time_info.get_time_info,
     "list_chat_commands": chat_commands.list_chat_commands,
+    "read_attachment": attachments.read_attachment,
 }
 
 

@@ -4,7 +4,20 @@ import json
 from typing import Any
 
 from anthropic import AsyncAnthropic, BadRequestError
+from ..attachment_blocks import caps_from_llm_config, expand_content, has_refs
 from .base_adapter import LLMAdapter, ToolCall, ToolSpec, stringify_tool_result
+
+
+def _text_block(text: str) -> dict[str, Any]:
+    return {"type": "text", "text": text}
+
+
+def _native_attachment_block(ref: dict[str, Any], data: str) -> dict[str, Any]:
+    source = {"type": "base64", "media_type": ref["media_type"], "data": data}
+    if ref["kind"] == "pdf":
+        return {"type": "document", "source": source, "title": ref["name"]}
+    return {"type": "image", "source": source}
+
 
 # Every cache breakpoint (tools, each system block, the conversation) uses
 # this one TTL, so the API's "longer TTLs must precede shorter ones" rule can't
@@ -103,6 +116,7 @@ class ClaudeAdapter(LLMAdapter):
         """
         cfg = dict(config or {})
         model = cfg.get("model") or "claude-sonnet-5"
+        caps = caps_from_llm_config(cfg)
 
         # Separate system messages from the turn-by-turn conversation.
         system_parts: list[str] = []
@@ -113,6 +127,8 @@ class ClaudeAdapter(LLMAdapter):
             if role == "system":
                 system_parts.append(content)
                 continue
+            if has_refs(content):
+                content = expand_content(content, caps, _native_attachment_block, _text_block)
             anthropic_role = "assistant" if role == "assistant" else "user"
             anthropic_messages.append({"role": anthropic_role, "content": content})
 

@@ -11,6 +11,7 @@ tools -- see ``design/developers/merged-toolsets.md`` for the full design.
 
 from __future__ import annotations
 
+import asyncio
 import random
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable, NamedTuple
@@ -23,6 +24,8 @@ from nucore import NuCoreInterface
 
 from .dispatch import execute_tool
 from .history_compaction import _COMPACTED_QUERY_LABEL, _history_tokens, maybe_compact_history
+from .attachment_blocks import AttachmentCaps, caps_from_llm_config, delivered_note
+from .handlers.attachments import AttachmentScope, current_scope
 from .history_repair import drop_unpaired_web_search_blocks
 from .loop import AgenticLoop, ToolDispatch, ToolSetSwitchRequested
 from .prompt_builder import build_system_prompt_sections
@@ -57,6 +60,29 @@ _BUSY_STATUS_WORDS = (
 )
 
 SystemPromptBuilder = Callable[[NuCoreInterface], Awaitable[list[str]]]
+
+
+def _append_prompt_section(system_prompt: Any, section: str) -> Any:
+    """Add *section* to the end of the last (volatile) system-prompt block, so
+    the cached static blocks before it stay byte-identical turn to turn."""
+    if not section:
+        return system_prompt
+    if isinstance(system_prompt, str):
+        return f"{system_prompt}\n\n{section}"
+    blocks = list(system_prompt)
+    if not blocks:
+        return [section]
+    blocks[-1] = f"{blocks[-1]}\n\n{section}"
+    return blocks
+
+
+def _with_native_refs(user_message: str, refs: list[dict[str, Any]]) -> str | list[dict[str, Any]]:
+    """*user_message* plus, ahead of it, references to the images/PDFs to show
+    the model this turn (images/documents before text reads best) -- the plain
+    string when there are none, so nothing changes for a turn without any."""
+    if not refs:
+        return user_message
+    return [*refs, {"type": "text", "text": user_message}]
 
 
 def _build_user_message(
@@ -399,6 +425,10 @@ class UnifiedRuntime:
     async def _default_dispatch(self, name: str, args: dict[str, Any]) -> Any:
         return await execute_tool(name, args, nucore_interface=self.nucore_interface)
 
+    def attachment_caps(self, tool_set_name: str) -> AttachmentCaps:
+        """What the model behind *tool_set_name* can be shown natively (images, PDF pages)."""
+        return caps_from_llm_config(self._resolve_llm_config(tool_set_name))
+
     def is_tool_set_enabled(self, tool_set_name: str) -> bool:
         """Connection-scoped enabled check -- used by ``run_unified_runtime.
         py``'s ``_run_once`` to validate the explicit `/developer`/
@@ -425,6 +455,7 @@ class UnifiedRuntime:
         query: str,
         history: Any,
         composite_session_id: str,
+        attachment_section: str = "",
     ) -> tuple[Any, Any, Any]:
         """``(fork_summarizer, system_prompt, loop)`` for a Claude tool set, or
         ``(None, None, None)`` otherwise. The system prompt and loop are the
@@ -434,7 +465,9 @@ class UnifiedRuntime:
         real request sent."""
         if not self._forks_summaries(tool_set_name):
             return None, None, None
-        system_prompt = await self._tool_sets[tool_set_name].system_prompt_builder(self.nucore_interface)
+        system_prompt = _append_prompt_section(
+            await self._tool_sets[tool_set_name].system_prompt_builder(self.nucore_interface), attachment_section
+        )
         loop = await self._build_loop(tool_set_name, connection_context, query)
         llm_config = self._resolve_llm_config(tool_set_name)
         llm_config["session_id"] = composite_session_id
@@ -498,7 +531,12 @@ class UnifiedRuntime:
             tools: list[Any] = []
             try:
                 self._ensure_switch_state()
-                prompt = await self._tool_sets[tool_set].system_prompt_builder(self.nucore_interface)
+                prompt = _append_prompt_section(
+                    await self._tool_sets[tool_set].system_prompt_builder(self.nucore_interface),
+                    await self.session_store.attachment_prompt_section(
+                        user_id, tool_set, current_session_num, caps_from_llm_config(llm_config)
+                    ),
+                )
                 sections = [prompt] if isinstance(prompt, str) else list(prompt)
                 tools = list((await self._build_loop(tool_set, connection_context, ""))._exported_tools)
             except Exception as exc:
@@ -548,7 +586,14 @@ class UnifiedRuntime:
             self._ensure_switch_state()
             try:
                 fork_summarizer, _, _ = await self._prepare_fork_summarizer(
-                    tool_set, connection_context, "", history, composite_session_id
+                    tool_set,
+                    connection_context,
+                    "",
+                    history,
+                    composite_session_id,
+                    await self.session_store.attachment_prompt_section(
+                        user_id, tool_set, current_session_num, caps_from_llm_config(self._resolve_llm_config(tool_set))
+                    ),
                 )
             except Exception as exc:
                 # No connection context to rebuild the tools from, say -- the
@@ -696,6 +741,7 @@ class UnifiedRuntime:
         in-memory-only behavior, unchanged.
         """
         await self._notify_busy_start()
+        scope_token = None
         try:
             session_id = session_id or "default"
             current_tool_set = active_tool_set or self.default_tool_set
@@ -739,8 +785,33 @@ class UnifiedRuntime:
                 # request, which needs the system prompt and loop the turn is
                 # about to build anyway -- build them once, here, and reuse
                 # them for the first pass of the loop below.
+                attachment_section = ""
+                scope: AttachmentScope | None = None
+                # Images/PDFs the model hasn't been shown yet, sent natively with this
+                # turn's message; (tool set, session) are where they get marked delivered.
+                native_refs: list[dict[str, Any]] = []
+                delivery = (current_tool_set, current_session_num)
+                if durable_session and self.session_store.attachments is not None and current_session_num is not None:
+                    caps = caps_from_llm_config(self._resolve_llm_config(current_tool_set))
+                    attachment_section = await self.session_store.attachment_prompt_section(
+                        session_id, current_tool_set, current_session_num, caps
+                    )
+                    scope = AttachmentScope(
+                        self.session_store.attachments, session_id, current_tool_set, current_session_num
+                    )
+                    try:
+                        native_refs = await asyncio.to_thread(
+                            self.session_store.attachments.pending_native,
+                            session_id,
+                            current_tool_set,
+                            current_session_num,
+                            caps,
+                        )
+                    except Exception:
+                        logger.warning("unified: couldn't look up attached images/PDFs", exc_info=True)
+                scope_token = current_scope.set(scope)
                 fork_summarizer, prebuilt_prompt, prebuilt_loop = await self._prepare_fork_summarizer(
-                    current_tool_set, connection_context, query, history, composite_session_id
+                    current_tool_set, connection_context, query, history, composite_session_id, attachment_section
                 )
                 await maybe_compact_history(
                     history,
@@ -758,14 +829,16 @@ class UnifiedRuntime:
 
                 handoff_notes: list[str] = []
                 user_message = _build_user_message(query, framework_context=framework_context, handoff_notes=handoff_notes)
+                user_content = _with_native_refs(user_message, native_refs)
 
                 while True:
                     if prebuilt_loop is not None:
                         system_prompt, loop = prebuilt_prompt, prebuilt_loop
                         prebuilt_loop = None
                     else:
-                        system_prompt = await self._tool_sets[current_tool_set].system_prompt_builder(
-                            self.nucore_interface
+                        system_prompt = _append_prompt_section(
+                            await self._tool_sets[current_tool_set].system_prompt_builder(self.nucore_interface),
+                            attachment_section,
                         )
                         loop = await self._build_loop(current_tool_set, connection_context, query)
                     llm_config = self._resolve_llm_config(current_tool_set)
@@ -777,7 +850,7 @@ class UnifiedRuntime:
                         final_text, new_messages = await loop.run(
                             system_prompt=system_prompt,
                             history_messages=history_messages,
-                            user_message=user_message,
+                            user_message=user_content,
                             llm_config=llm_config,
                             on_usage=lambda kind, usage: record_request(
                                 history.usage, kind, usage, llm_config.get("model")
@@ -810,11 +883,21 @@ class UnifiedRuntime:
                             current_session_num,
                             durable=durable_session,
                         )
+                        if scope is not None:
+                            scope.tool_set = current_tool_set
+                            scope.session_num = current_session_num
+                            attachment_section = await self.session_store.attachment_prompt_section(
+                                session_id,
+                                current_tool_set,
+                                current_session_num,
+                                caps_from_llm_config(self._resolve_llm_config(current_tool_set)),
+                            )
                         current_provider = self._resolve_llm_config(current_tool_set).get("provider")
                         history_messages = _build_history_messages(history.turns, current_provider=current_provider)
                         user_message = _build_user_message(
                             query, framework_context=framework_context, handoff_notes=handoff_notes
                         )
+                        user_content = _with_native_refs(user_message, native_refs)
                         continue
                     except Exception:
                         # Even a turn that fails may have already mid-turn
@@ -851,6 +934,21 @@ class UnifiedRuntime:
                 # history_repair.py). Done here so it never reaches disk; the
                 # replay-time repair in _build_history_messages remains the
                 # backstop for turns saved before this existed.
+                if native_refs:
+                    # The images/PDFs were sent with this turn's message only. Persist a
+                    # short note instead of the references, so later turns neither resend
+                    # them nor carry dangling file paths -- and mark them delivered.
+                    new_messages[0] = {**new_messages[0], "content": f"{user_message}\n\n{delivered_note(native_refs)}"}
+                    try:
+                        await asyncio.to_thread(
+                            self.session_store.attachments.mark_delivered,
+                            session_id,
+                            delivery[0],
+                            delivery[1],
+                            [ref["id"] for ref in native_refs],
+                        )
+                    except Exception:
+                        logger.warning("unified: couldn't mark attachments as delivered", exc_info=True)
                 new_messages = drop_unpaired_web_search_blocks(new_messages)
                 history.append(query, final_text, new_messages, provider=current_provider)
                 # Write-through, still inside the lock so a concurrent request
@@ -861,4 +959,6 @@ class UnifiedRuntime:
                 intent="unified", output={"text": final_text, "active_tool_set": current_tool_set}
             )
         finally:
+            if scope_token is not None:
+                current_scope.reset(scope_token)
             await self._notify_busy_end()

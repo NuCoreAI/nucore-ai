@@ -15,6 +15,7 @@ subdirectory per tool set::
     <root>/<sha256(user_id)>/meta.json                    # active tool set
     <root>/<sha256(user_id)>/<tool_set>/index.json         # session list + current pointer
     <root>/<sha256(user_id)>/<tool_set>/session_<id>.json  # one session's history
+    <root>/<sha256(user_id)>/<tool_set>/session_<id>_files/  # its attachments (see attachments.py)
 
 Every read tolerates a missing or corrupt file by returning ``None`` --
 never raises -- mirroring ``PreferenceStore``'s "start empty" convention.
@@ -32,6 +33,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -44,6 +46,7 @@ logger = get_logger(__name__)
 
 _VERSION = 1
 _TOOL_SET_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
+_ATTACHMENT_DIR_RE = re.compile(r"^session_(\d+)_files$")
 
 
 def _hash_user_id(user_id: str) -> str:
@@ -209,5 +212,41 @@ class SessionPersistence:
             user_id=user_id,
         )
 
+    def attachment_dir(self, user_id: str, tool_set: str, session_id: int) -> Path:
+        return self._tool_set_dir(user_id, tool_set) / f"session_{session_id}_files"
+
     def delete_session_file(self, user_id: str, tool_set: str, session_id: int) -> None:
+        """Delete a session's history file and its attachments -- the one
+        place both ``/delete-session`` and ``/delete-all-sessions`` end up."""
         self._session_path(user_id, tool_set, session_id).unlink(missing_ok=True)
+        shutil.rmtree(self.attachment_dir(user_id, tool_set, session_id), ignore_errors=True)
+
+    def sweep_orphan_attachment_dirs(self) -> int:
+        """Remove ``session_<id>_files`` folders whose session no longer
+        appears in its tool set's ``index.json`` (a crash between deleting a
+        session and its attachments). A tool set whose index can't be read is
+        skipped entirely -- never delete on doubt. Returns how many were removed."""
+        removed = 0
+        try:
+            user_dirs = [d for d in self._root.iterdir() if d.is_dir()]
+        except OSError:
+            return 0
+        for user_dir in user_dirs:
+            for tool_set_dir in (d for d in user_dir.iterdir() if d.is_dir()):
+                candidates = [
+                    (d, int(m.group(1)))
+                    for d in tool_set_dir.iterdir()
+                    if d.is_dir() and (m := _ATTACHMENT_DIR_RE.match(d.name))
+                ]
+                if not candidates:
+                    continue
+                try:
+                    index = json.loads((tool_set_dir / "index.json").read_text(encoding="utf-8"))
+                    live = {int(e["id"]) for e in index["sessions"]}
+                except Exception:
+                    continue
+                for directory, session_id in candidates:
+                    if session_id not in live:
+                        shutil.rmtree(directory, ignore_errors=True)
+                        removed += 1
+        return removed

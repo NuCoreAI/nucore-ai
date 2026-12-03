@@ -190,7 +190,7 @@ class AgenticLoop:
         *,
         system_prompt: str | list[str],
         history_messages: list[dict[str, Any]],
-        user_message: str,
+        user_message: str | list[dict[str, Any]],
         llm_config: dict[str, Any] | None = None,
         on_usage: Callable[[str, dict[str, Any]], Any] | None = None,
         mid_turn_budget: int | None = None,

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nucore-ai"
-version = "4.3.0"
+version = "4.4.0"
 description = "Lightweight library for command/control/optimization/automation of smart home devices using LLMs"
 readme = "README.md"
 license = "MIT"
@@ -28,7 +28,11 @@ urls = { "Homepage" = "https://github.com/NuCoreAI/nucore-ai.git" }
 nucore-mcp-server = "unified.run_mcp_server:main"
 
 [project.optional-dependencies]
-dev = ["pytest", "pytest-asyncio", "jsonschema<4.18"]
+# File attachments (see src/unified/attachment_convert.py). Each is imported lazily, so a
+# missing one only disables its own file type. On the eisy (FreeBSD), prefer the OS packages
+# py312-pypdf / py312-python-docx / py312-openpyxl -- python-docx needs lxml, a C extension.
+attachments = ["pypdf", "python-docx", "openpyxl"]
+dev = ["pytest", "pytest-asyncio", "jsonschema<4.18", "pypdf", "python-docx", "openpyxl"]
 
 [tool.setuptools]
 package-dir = {"" = "src"}

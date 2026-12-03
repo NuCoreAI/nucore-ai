@@ -7,6 +7,8 @@ from typing import Any
 
 from utils import get_logger
 
+from .attachment_blocks import AttachmentCaps
+from .attachments import AttachmentStore
 from .history_repair import drop_unpaired_web_search_blocks
 from .models import ConversationHistory, ConversationTurn
 from .session_persistence import SessionPersistence, history_from_dict, history_to_dict
@@ -64,6 +66,9 @@ class SessionStore:
         # stop relying on.
         self._ui_contexts: dict[str, dict | None] = {}
         self._persistence = SessionPersistence(persist_dir) if persist_dir else None
+        # None whenever persistence is off: attachments only make sense for a
+        # durable session.
+        self.attachments = AttachmentStore(self._persistence) if self._persistence else None
         # Which session id is "current" for a given (user_id, tool_set) --
         # an in-memory cache so the hot path (every turn) never needs a
         # disk read just to find out. Only a session-management command or
@@ -87,6 +92,50 @@ class SessionStore:
     @property
     def persistence_enabled(self) -> bool:
         return self._persistence is not None
+
+    async def attachment_prompt_section(
+        self, user_id: str, tool_set: str, session_num: int | None, caps: AttachmentCaps = AttachmentCaps()
+    ) -> str:
+        """The system-prompt block for this session's attachments, or ``""`` --
+        never raises (a broken attachment folder must not break a turn).
+        *caps* is what the model in use can be shown natively."""
+        if self.attachments is None or session_num is None:
+            return ""
+        try:
+            return await asyncio.to_thread(self.attachments.prompt_section, user_id, tool_set, session_num, caps)
+        except Exception:
+            logger.warning("session_store: couldn't build the attachments prompt section", exc_info=True)
+            return ""
+
+    async def attachment_counts(self, user_id: str, tool_set: str, session_ids: list[int]) -> dict[int, int]:
+        """How many attachments each of *session_ids* has (sessions with none
+        are omitted). Never raises -- a count is decoration, not worth failing
+        ``/sessions`` over."""
+        if self.attachments is None:
+            return {}
+
+        def _count() -> dict[int, int]:
+            counts = {}
+            for session_id in session_ids:
+                try:
+                    count = len(self.attachments.list(user_id, tool_set, session_id))
+                except Exception:
+                    logger.warning("session_store: couldn't count attachments for a session", exc_info=True)
+                    continue
+                if count:
+                    counts[session_id] = count
+            return counts
+
+        return await asyncio.to_thread(_count)
+
+    async def sweep_orphan_attachments(self) -> int:
+        if self._persistence is None:
+            return 0
+        try:
+            return await asyncio.to_thread(self._persistence.sweep_orphan_attachment_dirs)
+        except Exception:
+            logger.warning("session_store: orphan attachment sweep failed", exc_info=True)
+            return 0
 
     @staticmethod
     def composite_key(identity: str, tool_set: str, session_num: int | None = None) -> str:
@@ -618,10 +667,14 @@ class SessionStore:
         )
 
     @staticmethod
-    def format_sessions_table(entries: list[dict[str, Any]], *, current_id: int | None) -> str:
+    def format_sessions_table(
+        entries: list[dict[str, Any]], *, current_id: int | None, attachment_counts: dict[int, int] | None = None
+    ) -> str:
         """Render *entries* (as returned by :meth:`list_sessions`) as a
         GitHub-flavored-Markdown pipe table for the ``/sessions`` command:
-        ``id`` / ``name`` / ``description`` columns. A markdown renderer
+        ``id`` / ``name`` / ``description`` columns, the description
+        mentioning a session's attachments (*attachment_counts*, from
+        :meth:`attachment_counts`) only when it has any. A markdown renderer
         draws its own borders between every row, so no manual separator
         lines are added here -- just the one header-separator row the
         pipe-table syntax requires."""
@@ -637,7 +690,9 @@ class SessionStore:
             name = entry.get("name") or _DEFAULT_SESSION_NAME_TEMPLATE.format(id=entry.get("id"))
             turns = entry.get("turn_count", 0)
             updated = entry.get("updated_at", "unknown")
-            description = f"{turns} turn(s), last used {updated}"
+            attached = (attachment_counts or {}).get(entry.get("id"), 0)
+            attached_text = f", {attached} attachment(s)" if attached else ""
+            description = f"{turns} turn(s){attached_text}, last used {updated}"
             if entry.get("id") == current_id:
                 description += " (current)"
             rows.append((str(entry.get("id")), _escape(str(name)), _escape(description)))

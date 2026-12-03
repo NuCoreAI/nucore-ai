@@ -21,6 +21,8 @@ _EXPECTED_SESSION_COMMANDS = {
     "/delete-all-sessions",
     "/compact-session",
     "/session-stats",
+    "/attachments",
+    "/remove-attachment",
 }
 
 

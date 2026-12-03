@@ -26,6 +26,7 @@ backend.
 | `stream_handler.py` | `StreamHandler` -- streams live tokens to a connected websocket (`--websocket-port`/`--websocket-host` mode); a fresh `runtime_config` is built per connection since it bakes in a bound `stream_handler.handle_stream_chunk` callback (see `_run_websocket_server`'s docstring). |
 | `dispatch_builder.py`, `provider_dispatch_adapter.py`, `provider_clients.py`, `runtime_config.py` | Runtime-profile JSON loading and per-provider `LLMAdapter` construction, shared by both process entrypoints. |
 | `history_compaction.py` | `maybe_compact_history` -- once a session's estimated token size exceeds `history_token_budget` (runtime config, default 20000) the history is compacted. On Claude the live request is forked (same system prompt and tools, so the cached history is read cheaply, with a final summarize instruction and `tool_choice` none) and the whole history is replaced by that one summary; on any other provider, or if the fork fails, the oldest turns (all but the newest ~half-budget) are summarized from their text and short tool-call excerpts into one pseudo-turn, with plain truncation as the last resort. Each compaction is recorded for `/session-stats`. |
+| `attachments.py`, `attachment_convert.py`, `attachment_blocks.py`, `attachment_inbox.py`, `handlers/attachments.py` | File attachments: per-session storage and manifest; file-to-text conversion; the provider-neutral image/PDF reference blocks every adapter expands; the watched upload folder; the `read_attachment` tool handler. See "File attachments" below. |
 | `usage_stats.py` | Per-session token accounting and the `/session-stats` report: per-provider usage normalization, running totals and recent-request rows kept on `ConversationHistory.usage`, compaction and mid-turn-over-budget events, component estimates and report formatting. |
 | `runtime_config.example.json`, `runtime_config.openai.example.json`, `runtime_config.openai-responses.example.json`, `runtime_config.grok.example.json` | Example runtime profiles, one per provider (see below). |
 
@@ -156,10 +157,11 @@ restart, not just an in-process reconnect. `None` (the default) is a complete no
 disk I/O, identical behavior to before this existed.
 
 Within each mode, a user can hold multiple named sessions (not just one continuously-growing
-history), managed by eight chat commands recognized the same way `/developer`/`/customer` are
+history), managed by ten chat commands recognized the same way `/developer`/`/customer` are
 (`EisyUIContext._apply_switch_command_or_return`, both the websocket-JSON and plain-REPL-string
 input paths): `/new-session`, `/sessions`, `/load-session <id>`, `/rename-session <id> <name>`,
-`/delete-session <id>`, `/delete-all-sessions`, `/compact-session`, `/session-stats`. Unlike the two mode-switch
+`/delete-session <id>`, `/delete-all-sessions`, `/compact-session`, `/session-stats`,
+`/attachments`, `/remove-attachment <id>`. Unlike the two mode-switch
 commands, these are answered asynchronously from `_run_once` (`_handle_session_command`) rather
 than at recognition time, since a session lookup/mutation is async disk I/O.
 
@@ -168,6 +170,44 @@ hash of `user_id`, atomic writes, secret redaction before write) and `session_st
 async, in-memory-cached half that makes concurrent session-management commands for the same user
 safe) for the implementation, and `design/developers/merged-toolsets.md`'s "Persisted,
 multi-session history" section for the full design.
+
+## File attachments
+
+A customer can attach files to their current session. They belong to that one session -- stored in
+`session_<id>_files/` beside `session_<id>.json` and removed with it (`delete_session_file`, so
+both `/delete-session` and `/delete-all-sessions`; a startup sweep removes any orphaned folder) --
+and need `--session-persist-dir`.
+
+**Upload path.** `--attachment-inbox-dir` names a watched folder (eisy-ai: the plugin's File
+Manager `files/`). `attachment_inbox.AttachmentInbox` rescans it on every chat turn and whenever
+the host calls the thread-safe `notify_uploaded_files()`; it attaches each settled file to the most
+recently active signed-in connection's current session (an upload carries no user identity), deletes
+the file from the folder, and sends a notice in the chat. A refused file is left in place and
+reported once. With nobody signed in, files wait for the next turn.
+
+**Conversion** (`attachment_convert.py`, blocking -- run in a worker thread; parsers are imported
+lazily so a missing one only disables its own type): text-like files as-is; `.docx` via
+python-docx (headings, lists, tables in order); `.xlsx` via openpyxl (one CSV section per sheet);
+PDF via pypdf (text per page; a PDF with no text layer comes back empty); images only by signature
+(PNG/JPEG/GIF/WebP). Zip-based Office files are checked for size/entry count first.
+
+**Storage** (`attachments.AttachmentStore`): `manifest.json` plus `<id>.orig` (as uploaded) and
+`<id>.txt` (what the model reads; none for an image). Names live only in the manifest. Limits: 25 MB
+per file, 50 files / 100 MB per session, 5 MB per image, a native PDF up to 20 MB / 40 pages.
+
+**What the model gets.** The system prompt's volatile last block gets an `ATTACHMENTS` list (small
+text files inlined in full); everything else is read with the `read_attachment` tool (id,
+offset, length), which learns whose session it is from a `ContextVar` set by `handle_query`
+(`handlers/attachments.py`). Images and PDF pages are sent *natively, once*: `pending_native`
+picks the ones the model hasn't been shown and can be, `handle_query` puts neutral
+`nucore_attachment` reference blocks (a file path, never bytes) in front of the turn's message,
+each adapter expands them into its own request shape (`attachment_blocks.expand_content`: Claude
+`image`/`document`, OpenAI chat `image_url`/`file`, Responses `input_image`/`input_file`, Gemini
+`inlineData`), and afterwards the stored history keeps only a short note
+(`[Attached to this message and shown to you: ...]`) while the file is marked delivered. Whether a
+model can be shown them is the profile's `supports_images`/`supports_pdf` (provider defaults in
+`runtime_config.py`, see `runtime_config.md`); an unsupported file becomes a text note, never a
+failed request.
 
 ## History-budget notices and manual compaction
 

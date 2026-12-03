@@ -30,6 +30,19 @@ _PROVIDER_CAPABILITIES: dict[str, dict[str, Any]] = {
 }
 
 
+# (images, pdf): what each provider's models can be shown natively. A profile can
+# override either with its own supports_images / supports_pdf (a model-level fact).
+_NATIVE_ATTACHMENTS: dict[str, tuple[bool, bool]] = {
+    "claude": (True, True),
+    "openai": (True, True),
+    "openai-responses": (True, True),
+    "openai_responses": (True, True),
+    "gemini": (True, True),
+    "grok": (True, False),
+    "llama.cpp": (False, False),
+}
+
+
 def _normalize_provider_name(provider: str | None) -> str:
     value = str(provider or "").strip().lower()
     if value == "anthropic":
@@ -100,6 +113,14 @@ def _coerce_runtime_profile(
     if not isinstance(max_fabrication_retries, int):
         raise ValueError(f"nucore_runtime.{profile_name}.max_fabrication_retries must be an integer")
 
+    default_images, default_pdf = _NATIVE_ATTACHMENTS.get(provider, (False, False))
+    native_attachments: dict[str, bool] = {}
+    for key, default in (("supports_images", default_images), ("supports_pdf", default_pdf)):
+        value = payload.get(key, default)
+        if not isinstance(value, bool):
+            raise ValueError(f"nucore_runtime.{profile_name}.{key} must be true or false")
+        native_attachments[key] = value
+
     result: dict[str, Any] = {
         "provider": provider,
         "model": payload.get("model"),
@@ -117,6 +138,7 @@ def _coerce_runtime_profile(
         "context_window": context_window,
         "fabrication_guard_mode": fabrication_guard_mode,
         "max_fabrication_retries": max_fabrication_retries,
+        **native_attachments,
     }
     wants_stream = bool(payload.get("stream", False))
     if wants_stream and stream_handler is not None:

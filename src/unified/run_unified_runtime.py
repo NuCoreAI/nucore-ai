@@ -7,6 +7,7 @@ import ctypes.util
 import functools, json
 import ipaddress
 import ssl
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
@@ -15,6 +16,7 @@ import websockets
 from dotenv import load_dotenv
 
 from unified import plugin_authoring
+from unified.attachment_inbox import AttachmentInbox
 from unified.models import IntentHandlerResult
 from unified.plugin_authoring import search_result_enrichment
 from unified.plugin_authoring.handlers import discovery as plugin_authoring_discovery
@@ -132,6 +134,8 @@ class EisyUIContext:
             "/delete-all-sessions",
             "/compact-session",
             "/session-stats",
+            "/attachments",
+            "/remove-attachment",
         }
     )
 
@@ -499,6 +503,19 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--attachment-inbox-dir",
+        type=str,
+        default=None,
+        help=(
+            "Folder watched for files a customer uploads to attach to their chat session (for eisy-ai, the "
+            "plugin's File Manager folder). Each file is converted to text, attached to the most recently "
+            "active signed-in connection's current session, and removed from the folder; a rescan is "
+            "triggered by unified.attachment_inbox.notify_uploaded_files() and by every chat turn. Needs "
+            "--session-persist-dir, since attachments live with their session. CLI-only, same reasoning as "
+            "--preferences-dir."
+        ),
+    )
+    parser.add_argument(
         "--session-persist-dir",
         type=str,
         default=None,
@@ -703,7 +720,8 @@ async def _handle_session_command(
     if command == "/sessions":
         entries = await store.list_sessions(user_id, tool_set)
         current_id = await store.resolve_current_session_id(user_id, tool_set, durable=True)
-        table = SessionStore.format_sessions_table(entries, current_id=current_id)
+        counts = await store.attachment_counts(user_id, tool_set, [e["id"] for e in entries])
+        table = SessionStore.format_sessions_table(entries, current_id=current_id, attachment_counts=counts)
         return f"Saved sessions ({mode_label} mode):\n\n{table}"
 
     if command == "/load-session":
@@ -762,6 +780,20 @@ async def _handle_session_command(
 
     if command == "/session-stats":
         return await runtime.session_stats(user_id, tool_set, connection_context=eisy_ui_context)
+
+    if command in ("/attachments", "/remove-attachment"):
+        attachments = store.attachments
+        session_num = await store.resolve_current_session_id(user_id, tool_set, durable=True)
+        if command == "/attachments":
+            entries = await asyncio.to_thread(attachments.list, user_id, tool_set, session_num)
+            return f"Attachments in this session ({mode_label} mode):\n\n{attachments.format_listing(entries)}"
+        attachment_id = _parse_session_id(arg_text)
+        if attachment_id is None:
+            return "Usage: /remove-attachment <id> -- see /attachments for ids."
+        removed = await asyncio.to_thread(attachments.remove, user_id, tool_set, session_num, attachment_id)
+        if removed is None:
+            return f"No attachment with id {arg_text} in this session. Use /attachments to see them."
+        return f'Removed attachment {attachment_id} ("{removed.get("name")}").'
 
     raise AssertionError(f"Unreachable: {command!r} is not in EisyUIContext._SESSION_COMMANDS")
 
@@ -1033,6 +1065,7 @@ _PLUGIN_AUTHORING_REUSED_CUSTOMER_TOOLS = (
     "tool_plugin_configure.json",
     "tool_plugin_get_config.json",
     "tool_list_chat_commands.json",
+    "tool_read_attachment.json",
 )
 
 
@@ -1173,6 +1206,7 @@ async def _run_websocket_server(
     ssl_context: ssl.SSLContext | None = None,
     tool_sets: dict[str, ToolSetBundle] | None = None,
     session_persist_dir: str | None = None,
+    attachment_inbox_dir: str | None = None,
 ) -> None:
     """Serve WebSocket connections directly, no HTTP framework involved.
 
@@ -1250,6 +1284,14 @@ async def _run_websocket_server(
     # and SessionStore.lock for why (a reconnect must find its history, not
     # start over empty; the lock is what keeps that sharing safe).
     shared_session_store = SessionStore(persist_dir=session_persist_dir)
+    await shared_session_store.sweep_orphan_attachments()
+    inbox: AttachmentInbox | None = None
+    if attachment_inbox_dir:
+        if shared_session_store.attachments is None:
+            logger.warning("--attachment-inbox-dir needs --session-persist-dir; attachments are disabled")
+        else:
+            inbox = AttachmentInbox(attachment_inbox_dir, shared_session_store)
+            inbox.install(asyncio.get_running_loop())
 
     async def handler(websocket) -> None:
         if client_uid is not None:
@@ -1289,9 +1331,20 @@ async def _run_websocket_server(
         )
         runtime.stream_handler = stream_handler
         await stream_handler.send_chunk(_SESSION_CONTINUATION_NOTICE, True)
+        inbox_connection = (
+            inbox.register(eisy_ui_context, stream_handler, runtime.default_tool_set, runtime.attachment_caps)
+            if inbox is not None
+            else None
+        )
         try:
             async for message in websocket:
                 runtime.reset_stream_handler()
+                if inbox is not None and inbox_connection is not None:
+                    # Pick up anything uploaded since the last turn before this one reads the
+                    # session's attachments, and make this the connection uploads go to.
+                    inbox_connection.last_active = time.monotonic()
+                    await inbox.scan()
+                    inbox_connection.busy = True
                 try:
                     await _run_once(runtime, message, eisy_ui_context, session_id=fallback_session_id)
                 except Exception as exc:
@@ -1300,8 +1353,15 @@ async def _run_websocket_server(
                     # connection; the client should get a notice and be able
                     # to keep chatting.
                     await _handle_turn_exception(exc, runtime)
+                finally:
+                    if inbox is not None and inbox_connection is not None:
+                        inbox_connection.busy = False
+                        await inbox.flush_notices(inbox_connection)
         except websockets.ConnectionClosed:
             pass
+        finally:
+            if inbox is not None and inbox_connection is not None:
+                inbox.unregister(inbox_connection)
 
     if is_unix:
         # Remove a stale socket file left behind by a prior crashed run --
@@ -1526,6 +1586,7 @@ def main(args:Any=None, poly=None) -> None:
                 ssl_context=ssl_context,
                 tool_sets=tool_sets,
                 session_persist_dir=args.session_persist_dir,
+                attachment_inbox_dir=args.attachment_inbox_dir,
             ))
         except KeyboardInterrupt:
             logger.warning("\nInterrupted. Exiting.")

@@ -5,7 +5,22 @@ import json
 from typing import Any
 
 from openai import AsyncOpenAI, BadRequestError
+from ..attachment_blocks import AttachmentCaps, caps_from_llm_config, expand_content, flatten_content, has_refs
 from .base_adapter import LLMAdapter, ToolCall, ToolSpec, stringify_tool_result
+
+
+def _data_url(ref: dict[str, Any], data: str) -> str:
+    return f"data:{ref['media_type']};base64,{data}"
+
+
+def _chat_text_block(text: str) -> dict[str, Any]:
+    return {"type": "text", "text": text}
+
+
+def _chat_native_block(ref: dict[str, Any], data: str) -> dict[str, Any]:
+    if ref["kind"] == "pdf":
+        return {"type": "file", "file": {"filename": ref["name"], "file_data": _data_url(ref, data)}}
+    return {"type": "image_url", "image_url": {"url": _data_url(ref, data)}}
 
 
 def _usage_dict(usage: Any) -> dict[str, Any]:
@@ -91,7 +106,7 @@ class OpenAIAdapter(LLMAdapter):
         cfg = dict(config or {})
         model = cfg.get("model") or "gpt-4.1-mini"
         # OpenAI requires content to always be a plain string; normalise here.
-        normalized_messages = self._normalize_messages(messages)
+        normalized_messages = self._normalize_messages(messages, caps_from_llm_config(cfg))
         kwargs: dict[str, Any] = {
             "model": model,
             "messages": normalized_messages,
@@ -286,12 +301,19 @@ class OpenAIAdapter(LLMAdapter):
                     continue
                 raise
 
-    def _normalize_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _normalize_messages(
+        self, messages: list[dict[str, Any]], caps: AttachmentCaps | None = None
+    ) -> list[dict[str, Any]]:
         """Ensure every message's ``content`` is a plain string.
 
         OpenAI-compatible backends reject messages where ``content`` is a list
         or other non-string type.  Complex content is JSON-serialised as a
         fallback so no information is silently dropped.
+
+        The one exception is a user message carrying attached images/PDFs
+        (see ``attachment_blocks``): when *caps* says the model can be shown
+        them natively, it becomes a content-parts list; otherwise it is
+        flattened to text, each file replaced by a short note.
 
         Tool-call round-trip messages (``role: "tool"``, or an assistant
         message carrying ``tool_calls``) are passed through unmodified
@@ -314,10 +336,17 @@ class OpenAIAdapter(LLMAdapter):
                 normalized.append(msg)
                 continue
             content = msg.get("content", "")
+            if role == "user" and has_refs(content) and caps is not None and (caps.images or caps.pdf):
+                normalized.append(
+                    {"role": role, "content": expand_content(content, caps, _chat_native_block, _chat_text_block)}
+                )
+                continue
             if content is None:
                 content_text = ""
             elif isinstance(content, str):
                 content_text = content
+            elif has_refs(content):
+                content_text = flatten_content(content)
             else:
                 # Some OpenAI-compatible backends are strict and require content to be a plain string.
                 try:
