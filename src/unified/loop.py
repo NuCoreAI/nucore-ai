@@ -75,6 +75,16 @@ _TRUNCATED_TEXT = (
     "Please ask me to continue, or narrow the request."
 )
 
+# A round with no text and no tool calls is never a real answer -- typically a
+# reasoning model that spent its whole output budget thinking, or a response
+# the provider blocked. Returned instead of a blank reply, and kept out of
+# history as an empty assistant turn.
+_EMPTY_RESPONSE_TEXT = (
+    "The model returned an empty reply -- it may have run out of room while thinking, or the "
+    "response may have been blocked. Please try again or rephrase; if this keeps happening, "
+    "ask your administrator to raise max_tokens for this model."
+)
+
 
 class AgenticLoop:
     """Drives one query through repeated generate/tool-execute rounds."""
@@ -285,6 +295,9 @@ class AgenticLoop:
             stop_reason = raw_response.get("stop_reason")
             if stop_reason:
                 logger.info("unified: round %d stop_reason=%s", iteration + 1, stop_reason)
+            finish_reason = raw_response.get("finish_reason")
+            if finish_reason:
+                logger.info("unified: round %d finish_reason=%s", iteration + 1, finish_reason)
             if stop_reason == "max_tokens":
                 # Never trust a truncated reply or a truncated (possibly
                 # invalid-JSON) tool call -- discard whatever came through
@@ -328,6 +341,30 @@ class AgenticLoop:
                 text = raw_response.get("text") or raw_response.get("content") or ""
                 if not isinstance(text, str):
                     text = str(text)
+                if not text.strip():
+                    logger.warning(
+                        "unified: round %d returned no text and no tool calls (stop_reason=%s, finish_reason=%s, usage=%s)",
+                        iteration + 1,
+                        stop_reason,
+                        finish_reason,
+                        usage,
+                    )
+                    await get_prompt_log_manager().write_flag(
+                        intent_name,
+                        "empty_response",
+                        {
+                            "iteration": iteration + 1,
+                            "stop_reason": stop_reason,
+                            "finish_reason": finish_reason,
+                            "usage": usage,
+                        },
+                        conversation_id=conversation_id,
+                    )
+                    assistant_message = {"role": "assistant", "content": _EMPTY_RESPONSE_TEXT}
+                    messages.append(assistant_message)
+                    new_messages.append(assistant_message)
+                    await get_prompt_log_manager().write(intent_name, messages, conversation_id=conversation_id)
+                    return _EMPTY_RESPONSE_TEXT, new_messages
                 # Set when `text` below stops being this round's own
                 # original model output (the fabrication guard substituted
                 # a hardcoded fallback) -- see the round-trip-message choice

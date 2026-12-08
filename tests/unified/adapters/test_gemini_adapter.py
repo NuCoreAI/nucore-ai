@@ -519,3 +519,72 @@ def test_export_tools_leaves_the_rest_of_the_schema_untouched():
     tools = GeminiAdapter().export_tools([spec])
 
     assert tools[0]["functionDeclarations"][0]["parameters"] == spec.json_schema
+
+
+@pytest.mark.asyncio
+async def test_generate_maps_finish_reason_max_tokens_to_stop_reason_non_streaming():
+    # Thinking tokens count against maxOutputTokens: a model that spends the
+    # whole budget thinking comes back with MAX_TOKENS and no parts at all.
+    _FakeAsyncClient.next_response_data = {
+        "candidates": [{"content": {"role": "model"}, "finishReason": "MAX_TOKENS"}],
+        "usageMetadata": {"promptTokenCount": 91373, "thoughtsTokenCount": 4096},
+    }
+    adapter = GeminiAdapter(api_key="k")
+
+    result = await adapter.generate(messages=[{"role": "user", "content": "hi"}], config={"max_tokens": 4096})
+
+    assert result["finish_reason"] == "MAX_TOKENS"
+    assert result["stop_reason"] == "max_tokens"
+    assert result["content"] == "" and result["tool_calls"] == []
+
+
+@pytest.mark.asyncio
+async def test_generate_normal_stop_has_finish_reason_but_no_stop_reason():
+    _FakeAsyncClient.next_response_data = {
+        "candidates": [{"content": {"parts": [{"text": "ok"}], "role": "model"}, "finishReason": "STOP"}],
+    }
+    adapter = GeminiAdapter(api_key="k")
+
+    result = await adapter.generate(messages=[{"role": "user", "content": "hi"}], config={})
+
+    assert result["finish_reason"] == "STOP"
+    assert "stop_reason" not in result
+
+
+@pytest.mark.asyncio
+async def test_generate_other_abnormal_finish_reason_is_surfaced_and_logged(caplog):
+    _FakeAsyncClient.next_response_data = {
+        "candidates": [{"finishReason": "SAFETY"}],
+        "usageMetadata": {"thoughtsTokenCount": 12},
+    }
+    adapter = GeminiAdapter(api_key="k")
+
+    with caplog.at_level("WARNING"):
+        result = await adapter.generate(messages=[{"role": "user", "content": "hi"}], config={"max_tokens": 777})
+
+    assert result["finish_reason"] == "SAFETY"
+    assert "stop_reason" not in result
+    assert "finishReason=SAFETY" in caplog.text and "maxOutputTokens=777" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_streaming_generate_maps_max_tokens_finish_reason_from_the_final_chunk(monkeypatch):
+    monkeypatch.setattr(gemini_adapter_module.httpx, "AsyncClient", _FakeStreamingAsyncClient)
+    _FakeStreamingAsyncClient.sse_lines = [
+        'data: {"candidates": [{"content": {"role": "model"}, "finishReason": "MAX_TOKENS"}],'
+        '"usageMetadata": {"promptTokenCount": 91373, "thoughtsTokenCount": 4096}}',
+    ]
+    adapter = GeminiAdapter(api_key="k")
+
+    async def stream_handler(text: str) -> None:
+        pass
+
+    result = await adapter.generate(
+        messages=[{"role": "user", "content": "hi"}],
+        config={"stream": True, "stream_handler": stream_handler, "max_tokens": 4096},
+    )
+
+    assert result["stop_reason"] == "max_tokens"
+    assert result["finish_reason"] == "MAX_TOKENS"
+    assert result["content"] == "" and result["tool_calls"] == []
+    assert result["usage"]["thoughtsTokenCount"] == 4096

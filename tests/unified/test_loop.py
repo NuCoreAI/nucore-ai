@@ -779,3 +779,47 @@ async def test_mid_turn_budget_is_silent_for_a_small_turn_and_a_raising_hook_is_
         system_prompt="s", history_messages=[], user_message="hi", mid_turn_budget=1, on_mid_turn_over_budget=explode
     )
     assert text == "done"
+
+
+async def test_empty_reply_with_no_tool_calls_returns_notice_and_flags_it(monkeypatch):
+    manager = _FlagRecordingManager()
+    monkeypatch.setattr(loop_module, "get_prompt_log_manager", lambda: manager)
+
+    adapter = _FakeAdapter([{"content": "", "tool_calls": [], "finish_reason": "SAFETY"}])
+    loop = AgenticLoop(llm_client=adapter, tool_specs=[], dispatch=lambda n, a: _ok())
+
+    final_text, new_messages = await loop.run(system_prompt="sys", history_messages=[], user_message="hi")
+
+    assert final_text == loop_module._EMPTY_RESPONSE_TEXT
+    assert [f[1] for f in manager.flags] == ["empty_response"]
+    assert manager.flags[0][2]["finish_reason"] == "SAFETY"
+    assert new_messages[-1] == {"role": "assistant", "content": loop_module._EMPTY_RESPONSE_TEXT}
+    assert all(m["content"] != "" for m in new_messages)
+
+
+async def test_whitespace_only_reply_is_treated_as_empty(monkeypatch):
+    manager = _FlagRecordingManager()
+    monkeypatch.setattr(loop_module, "get_prompt_log_manager", lambda: manager)
+
+    adapter = _FakeAdapter([{"text": "  \n "}])
+    loop = AgenticLoop(llm_client=adapter, tool_specs=[], dispatch=lambda n, a: _ok())
+
+    final_text, _ = await loop.run(system_prompt="sys", history_messages=[], user_message="hi")
+
+    assert final_text == loop_module._EMPTY_RESPONSE_TEXT
+
+
+async def test_empty_final_round_after_tool_calls_is_also_caught(monkeypatch):
+    manager = _FlagRecordingManager()
+    monkeypatch.setattr(loop_module, "get_prompt_log_manager", lambda: manager)
+
+    adapter = _FakeAdapter([
+        {"tool_calls": [{"id": "1", "name": "list_variables", "input": {}}]},
+        {"content": "", "tool_calls": []},
+    ])
+    loop = AgenticLoop(llm_client=adapter, tool_specs=[], dispatch=lambda n, a: _ok())
+
+    final_text, _ = await loop.run(system_prompt="sys", history_messages=[], user_message="hi")
+
+    assert final_text == loop_module._EMPTY_RESPONSE_TEXT
+    assert manager.flags[0][2]["iteration"] == 2

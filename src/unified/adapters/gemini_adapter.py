@@ -20,6 +20,32 @@ def _gemini_native_part(ref: dict[str, Any], data: str) -> dict[str, Any]:
     return {"inlineData": {"mimeType": ref["media_type"], "data": data}}
 
 
+def _finish_fields(candidates: list[dict[str, Any]], usage: dict[str, Any], max_output_tokens: int) -> dict[str, Any]:
+    """Lift Gemini's ``finishReason`` out of the raw candidates.
+
+    Thinking tokens count against ``maxOutputTokens``: a reasoning model that
+    burns the whole budget thinking ends with finishReason MAX_TOKENS and an
+    empty body (no text, no functionCall), which otherwise looks exactly like
+    a normal empty answer. MAX_TOKENS is mapped to ``stop_reason="max_tokens"``
+    so AgenticLoop's existing truncation handling (written for Claude) applies.
+    Any other non-STOP reason (SAFETY, MALFORMED_FUNCTION_CALL, ...) is only
+    surfaced and logged; AgenticLoop's empty-reply guard covers the rest.
+    """
+    finish_reason = next((c.get("finishReason") for c in candidates if c.get("finishReason")), None)
+    fields: dict[str, Any] = {"finish_reason": finish_reason}
+    if finish_reason == "MAX_TOKENS":
+        fields["stop_reason"] = "max_tokens"
+    if finish_reason not in (None, "STOP"):
+        logger.warning(
+            "Gemini finishReason=%s (maxOutputTokens=%s, thoughtsTokenCount=%s, candidatesTokenCount=%s)",
+            finish_reason,
+            max_output_tokens,
+            usage.get("thoughtsTokenCount"),
+            usage.get("candidatesTokenCount"),
+        )
+    return fields
+
+
 async def _raise_for_status_with_body(response: httpx.Response) -> None:
     """Like ``response.raise_for_status()``, but includes Google's actual JSON
     error body in the exception message.
@@ -280,8 +306,10 @@ class GeminiAdapter(LLMAdapter):
                     text_parts.append(part["text"])
 
         parsed_calls = self.parse_tool_calls(data)
+        usage = data.get("usageMetadata") or {}
 
         return {
+            **_finish_fields(data.get("candidates", []) or [], usage, payload["generationConfig"]["maxOutputTokens"]),
             "content": "".join(text_parts),
             "tool_calls": self.to_canonical_tools(parsed_calls),
             # The exact native parts (functionCall + thoughtSignature) Gemini
@@ -292,7 +320,7 @@ class GeminiAdapter(LLMAdapter):
             # caching (2.5+ models, no cache_control needed) -- Anthropic's
             # cache_creation/cache_read split doesn't apply here, this is a
             # single cumulative "how much of the prompt was a cache hit".
-            "usage": data.get("usageMetadata") or {},
+            "usage": usage,
             "raw": data,
         }
 
@@ -370,6 +398,7 @@ class GeminiAdapter(LLMAdapter):
                 break
 
         return {
+            **_finish_fields(all_candidates, usage, payload["generationConfig"]["maxOutputTokens"]),
             "content": "".join(text_parts),
             "tool_calls": self.to_canonical_tools(parsed_calls),
             "native_tool_calls": [tc.raw for tc in parsed_calls],
