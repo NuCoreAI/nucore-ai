@@ -66,6 +66,7 @@ from .scaffold import (
     _PLUGIN_FILENAME,
     _VERSION_FILENAME,
     FILE_UPLOAD_REMOVED_ERROR,
+    WEBHOOK_HOST_ERROR,
     _assemble_plugin_py,
     _class_method_names,
     _context_entry,
@@ -178,6 +179,14 @@ async def regenerate_plugin_boilerplate(
     if webhook_test_enabled:
         new_command_override_names.discard(plugin_skeleton.WEBHOOK_TEST_METHOD)
     webhook_verify_secret = server_entry_input.get("webhook_verify_secret", True) is not False
+    webhook_host = server_entry_input.get("webhook_host")
+    if webhook_test_enabled and webhook_host not in plugin_skeleton.WEBHOOK_HOST_CHOICES:
+        return {
+            "error": f"{_GENERATION_INPUTS_FILENAME} at '{location}' has server_entry.webhook_enabled true but no valid "
+            f"stored webhook_host (a plugin generated before the portal became the developer's choice). "
+            f"{WEBHOOK_HOST_ERROR.format(value=webhook_host)} Then regenerate once with generate_plugin_scaffold "
+            "(confirm_overwrite: true) and that webhook_host."
+        }
 
     plugin_py = _assemble_plugin_py(
         controller_class=controller_class,
@@ -198,6 +207,7 @@ async def regenerate_plugin_boilerplate(
         webhook_test_enabled=webhook_test_enabled,
         webhook_verify_secret=webhook_verify_secret,
         webhook_name=project_name.strip(),
+        webhook_host=webhook_host,
     )
     main_py = plugin_skeleton.render_main_py(
         controller_module,

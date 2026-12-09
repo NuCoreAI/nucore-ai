@@ -148,6 +148,12 @@ _PERSIST_DIRNAME = "persist"
 
 # Shared with handlers/boilerplate.py, which rejects a stored fileUpload the same way.
 FILE_UPLOAD_REMOVED_ERROR = "server_entry.fileUpload is no longer supported -- use server_entry.fileManager"
+WEBHOOK_HOST_ERROR = (
+    "server_entry.webhook_host is required when webhook_enabled is true, and must be 'my.isy.io', 'dev.isy.io' or "
+    "'configurable' (got {value!r}). Ask the developer which portal this plugin's webhook address should use -- "
+    "my.isy.io (production), dev.isy.io (development), or 'configurable' to let the customer choose between them "
+    "in the plugin's config page -- and do not choose for them."
+)
 _DEFAULT_CONTROLLER_MODULE = "plugin"
 _DEFAULT_CONTROLLER_CLASS = "Controller"
 # Every Controller always reports its own connection status via this one reserved property/editor
@@ -461,8 +467,14 @@ def _assemble_plugin_py(
     webhook_test_enabled: bool = False,
     webhook_verify_secret: bool = True,
     webhook_name: str | None = None,
+    webhook_host: str | None = None,
 ) -> str:
     webhook_test_enabled = webhook_enabled and webhook_test_enabled
+    if webhook_test_enabled and webhook_host not in plugin_skeleton.WEBHOOK_HOST_CHOICES:
+        raise ValueError(f"webhook_host must be one of {list(plugin_skeleton.WEBHOOK_HOST_CHOICES)}, got {webhook_host!r}")
+    webhook_host_configurable = webhook_test_enabled and webhook_host == plugin_skeleton.WEBHOOK_HOST_CONFIGURABLE
+    if webhook_host_configurable:
+        custom_param_docs = plugin_skeleton.with_webhook_host_docs(custom_param_docs, webhook_host)
     controller_drivers = ["{'driver': 'ST', 'value': 0, 'uom': 25, 'name': 'Status'}"]
     if webhook_test_enabled:
         controller_drivers.append(
@@ -494,10 +506,14 @@ def _assemble_plugin_py(
             controller_node_name=controller_node_name,
             webhook_test_enabled=webhook_test_enabled,
             webhook_name=webhook_name,
+            webhook_host_configurable=webhook_host_configurable,
         ),
         "\n",
         *(
-            [plugin_skeleton.render_webhook_support_methods(verify_secret=webhook_verify_secret), "\n"]
+            [
+                plugin_skeleton.render_webhook_support_methods(verify_secret=webhook_verify_secret, host=webhook_host),
+                "\n",
+            ]
             if webhook_test_enabled
             else []
         ),
@@ -1102,6 +1118,18 @@ async def generate_plugin_scaffold(
     webhook_verify_secret = server_entry_input.get("webhook_verify_secret", True)
     if not isinstance(webhook_verify_secret, bool):
         return {"error": "server_entry.webhook_verify_secret must be true or false"}
+    webhook_host = server_entry_input.get("webhook_host")
+    if webhook_enabled:
+        if webhook_host not in plugin_skeleton.WEBHOOK_HOST_CHOICES:
+            return {"error": WEBHOOK_HOST_ERROR.format(value=webhook_host)}
+        if webhook_host == plugin_skeleton.WEBHOOK_HOST_CONFIGURABLE and plugin_skeleton.WEBHOOK_HOST_PARAM in (
+            custom_params or {}
+        ):
+            return {
+                "error": f"server_entry.customParams.{plugin_skeleton.WEBHOOK_HOST_PARAM} is reserved when "
+                         f"server_entry.webhook_host is 'configurable' -- the tool adds that field, its "
+                         "documentation and the code that reads it itself; remove it from customParams"
+            }
     mdns_enabled = bool(server_entry_input.get("mdns_enabled"))
     ai_tools = server_entry_input.get("aiTools") or []
     if not isinstance(ai_tools, list):
@@ -1151,6 +1179,7 @@ async def generate_plugin_scaffold(
         webhook_test_enabled=webhook_test_enabled,
         webhook_verify_secret=webhook_verify_secret,
         webhook_name=project_name.strip(),
+        webhook_host=webhook_host,
     )
     main_py = plugin_skeleton.render_main_py(
         controller_module,
@@ -1243,10 +1272,21 @@ async def generate_plugin_scaffold(
         }
 
     default_run_as = _DEFAULT_RUN_AS
+    registration_server_entry = server_entry_input
+    if webhook_enabled and webhook_host == plugin_skeleton.WEBHOOK_HOST_CONFIGURABLE:
+        # Registration only: generation_inputs.json keeps the author's own server_entry, so
+        # regenerating never sees (or double-adds) the tool's reserved field.
+        registration_server_entry = {
+            **server_entry_input,
+            "customParams": {
+                **(custom_params or {}),
+                plugin_skeleton.WEBHOOK_HOST_PARAM: plugin_skeleton.WEBHOOK_HOST_DEFAULT,
+            },
+        }
     entry, entry_error, devd_file = _build_server_entry(
         location=location,
         plugin_dir=plugin_dir,
-        server_entry=server_entry_input,
+        server_entry=registration_server_entry,
         developer=developer_entry["email"],
         author=developer_entry["name"],
         default_run_as=default_run_as,

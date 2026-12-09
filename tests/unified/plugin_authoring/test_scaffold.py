@@ -578,7 +578,7 @@ async def test_start_in_authorize_plugin_delegates_through_run_start_once(tmp_pa
 @pytest.mark.asyncio
 async def test_webhook_enabled_true_adds_webhook_subscription_and_start_call(tmp_path):
     args = _base_args(
-        server_entry={"name": "AcmePool", "webhook_enabled": True},
+        server_entry={"name": "AcmePool", "webhook_enabled": True, "webhook_host": "my.isy.io"},
         override_bodies={"handle_webhook": "def handle_webhook(self, data):\n    pass\n"},
     )
     result = await _generate(tmp_path, args)
@@ -604,7 +604,7 @@ async def test_webhook_enabled_false_omits_webhook_subscription(tmp_path):
 
 @pytest.mark.asyncio
 async def test_webhook_enabled_without_handle_webhook_override_is_rejected(tmp_path):
-    args = _base_args(server_entry={"name": "AcmePool", "webhook_enabled": True}, override_bodies={})
+    args = _base_args(server_entry={"name": "AcmePool", "webhook_enabled": True, "webhook_host": "my.isy.io"}, override_bodies={})
     result = await _generate(tmp_path, args)
     assert "error" in result
     assert not (tmp_path / "acme_pool").exists()
@@ -1680,7 +1680,7 @@ async def test_main_py_logs_the_profile_update_response(tmp_path):
 @pytest.mark.asyncio
 async def test_main_py_passes_enable_webhook_option_when_webhook_enabled(tmp_path):
     args = _base_args(
-        server_entry={"name": "AcmePool", "webhook_enabled": True},
+        server_entry={"name": "AcmePool", "webhook_enabled": True, "webhook_host": "my.isy.io"},
         override_bodies={"handle_webhook": "def handle_webhook(self, data):\n    pass\n"},
     )
     result = await _generate(tmp_path, args)

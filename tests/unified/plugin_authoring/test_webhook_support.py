@@ -56,7 +56,7 @@ def _args(**overrides):
     args = {
         "location": "acme_hook",
         "profile": copy.deepcopy(WIRE_PROFILE),
-        "server_entry": {"name": "AcmeHook", "desc": "Acme webhook plugin", "webhook_enabled": True},
+        "server_entry": {"name": "AcmeHook", "desc": "Acme webhook plugin", "webhook_enabled": True, "webhook_host": "my.isy.io"},
         "override_bodies": {"handle_webhook": HANDLER_BODY, "queryall": QUERYALL_BODY},
         "readme_body": "Receives Acme webhooks.",
         "tests": {},
@@ -174,7 +174,7 @@ async def test_webhook_test_is_not_an_overridable_method(tmp_path):
 
 @pytest.mark.asyncio
 async def test_webhook_verify_secret_must_be_a_boolean(tmp_path):
-    args = _args(server_entry={"name": "AcmeHook", "webhook_enabled": True, "webhook_verify_secret": "no"})
+    args = _args(server_entry={"name": "AcmeHook", "webhook_enabled": True, "webhook_host": "my.isy.io", "webhook_verify_secret": "no"})
     result = await _generate(tmp_path, args)
     assert "error" in result and "webhook_verify_secret" in result["error"]
 
@@ -188,6 +188,144 @@ async def test_generated_plugin_declares_the_driver_and_a_single_webhook_test_me
     assert source.count("def webhook_test(") == 1
     assert "'WEBHOOK_TEST': webhook_test" in source
     assert "webhook_verify_secret = True" in source
+
+
+# --- the portal host is the developer's choice (server_entry.webhook_host) ---
+
+
+def _hook_entry(host, **extra):
+    entry = {"name": "AcmeHook", "desc": "Acme webhook plugin", "webhook_enabled": True, **extra}
+    if host is not None:
+        entry["webhook_host"] = host
+    return entry
+
+
+@pytest.mark.asyncio
+async def test_webhook_host_is_required_and_the_error_tells_the_model_to_ask(tmp_path):
+    result = await _generate(tmp_path, _args(server_entry=_hook_entry(None)))
+    assert "error" in result
+    assert "webhook_host" in result["error"] and "Ask the developer" in result["error"]
+    assert "configurable" in result["error"]
+    assert not (tmp_path / "acme_hook").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", ["prod.isy.io", "MY.ISY.IO", "", 5, ["my.isy.io"]])
+async def test_an_unsupported_webhook_host_is_rejected(tmp_path, bad):
+    result = await _generate(tmp_path, _args(server_entry=_hook_entry(bad)))
+    assert "error" in result and "webhook_host" in result["error"]
+    assert not (tmp_path / "acme_hook").exists()
+
+
+@pytest.mark.asyncio
+async def test_webhook_host_is_ignored_when_webhooks_are_not_enabled(tmp_path):
+    args = _args(
+        server_entry={"name": "AcmeHook", "desc": "x", "webhook_host": "dev.isy.io"},
+        override_bodies={"queryall": QUERYALL_BODY},
+    )
+    result = await _generate(tmp_path, args)
+    assert "error" not in result, result
+    assert "webhook" not in (tmp_path / "acme_hook" / "plugin.py").read_text().lower()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("host", ["my.isy.io", "dev.isy.io"])
+async def test_a_fixed_host_is_used_whatever_the_store_is(tmp_path, monkeypatch, host):
+    result = await _generate(tmp_path, _args(server_entry=_hook_entry(host)))
+    assert "error" not in result, result
+    source = (tmp_path / "acme_hook" / "plugin.py").read_text()
+    assert f"webhook_host = '{host}'" in source
+    assert "_webhookParamsHandler" not in source and "store" not in source
+    registration = json.loads((tmp_path / "acme_hook" / "server_entry.json").read_text())
+    assert "customParams" not in registration
+
+    for store in ("local", "Local", "production", None):
+        config = {"uuid": "u1", "profileNum": 3, "store": store}
+        controller, poly = _load_controller(tmp_path, monkeypatch, config=config)
+        assert controller.webhook_url() == f"https://{host}/api/eisy/pg3/webhook/noresponse/u1/3"
+        assert "_webhookParamsHandler" not in [name for _, name in poly.subscriptions]
+
+
+@pytest.mark.asyncio
+async def test_the_503_message_names_the_chosen_portal(tmp_path, monkeypatch, caplog):
+    assert "error" not in await _generate(tmp_path, _args(server_entry=_hook_entry("dev.isy.io")))
+    controller, _ = _load_controller(tmp_path, monkeypatch)
+    monkeypatch.setattr(requests, "post", lambda *a, **kw: _response(503))
+    with caplog.at_level(logging.ERROR, logger="fake_udi"):
+        controller.webhook_test()
+        assert _wait_for_final_state(controller) == 5
+    assert "On dev.isy.io, please check" in caplog.text and "my.isy.io" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_configurable_adds_the_reserved_custom_param_and_its_docs(tmp_path):
+    args = _args(
+        server_entry=_hook_entry("configurable", customParams={"api_key": ""}),
+        custom_param_docs="Paste your Acme API key here.",
+    )
+    result = await _generate(tmp_path, args)
+    assert "error" not in result, result
+
+    registration = json.loads((tmp_path / "acme_hook" / "server_entry.json").read_text())
+    assert json.loads(registration["customParams"]) == {"api_key": "", "webhook_host": "my.isy.io"}
+
+    source = (tmp_path / "acme_hook" / "plugin.py").read_text()
+    assert "webhook_host = 'my.isy.io'" in source
+    assert "self.poly.subscribe(self.poly.CUSTOMPARAMS, self._webhookParamsHandler)" in source
+    assert "Paste your Acme API key here." in source and "webhook_host: the portal" in source
+
+    # The stored inputs keep only what the author sent, so regenerating never double-adds the field.
+    stored = json.loads((tmp_path / "acme_hook" / "generation_inputs.json").read_text())
+    assert stored["server_entry"]["customParams"] == {"api_key": ""}
+    assert stored["custom_param_docs"] == "Paste your Acme API key here."
+
+
+@pytest.mark.asyncio
+async def test_configurable_with_no_other_params_still_gets_a_param_and_docs(tmp_path, monkeypatch):
+    result = await _generate(tmp_path, _args(server_entry=_hook_entry("configurable")))
+    assert "error" not in result, result
+    registration = json.loads((tmp_path / "acme_hook" / "server_entry.json").read_text())
+    assert json.loads(registration["customParams"]) == {"webhook_host": "my.isy.io"}
+    controller, poly = _load_controller(tmp_path, monkeypatch)
+    assert poly.custom_params_doc.startswith("webhook_host: the portal") and "Restart the plugin" in poly.custom_params_doc
+
+
+@pytest.mark.asyncio
+async def test_configurable_rejects_an_author_supplied_webhook_host_param(tmp_path):
+    args = _args(
+        server_entry=_hook_entry("configurable", customParams={"webhook_host": ""}),
+        custom_param_docs="docs",
+    )
+    result = await _generate(tmp_path, args)
+    assert "error" in result and "reserved" in result["error"]
+    assert not (tmp_path / "acme_hook").exists()
+
+
+@pytest.mark.asyncio
+async def test_configurable_follows_the_customers_choice(tmp_path, monkeypatch, caplog):
+    assert "error" not in await _generate(tmp_path, _args(server_entry=_hook_entry("configurable")))
+    controller, poly = _load_controller(tmp_path, monkeypatch, config={"uuid": "u1", "profileNum": 3, "store": "local"})
+    assert ("CUSTOMPARAMS", "_webhookParamsHandler") in poly.subscriptions
+
+    def host():
+        return controller.webhook_url().split("/")[2]
+
+    assert host() == "my.isy.io"  # the default until the customer chooses, whatever the store
+    controller._webhookParamsHandler({"webhook_host": "dev.isy.io"})
+    assert host() == "dev.isy.io"
+    controller._webhookParamsHandler({"webhook_host": "  My.ISY.io "})
+    assert host() == "my.isy.io"
+    controller._webhookParamsHandler({"webhook_host": "dev.isy.io"})
+    for empty in ({}, {"webhook_host": ""}, {"webhook_host": None}, None, "not a dict"):
+        controller.webhook_host = "dev.isy.io"
+        controller._webhookParamsHandler(empty)
+        assert host() == "my.isy.io", empty
+
+    controller._webhookParamsHandler({"webhook_host": "dev.isy.io"})
+    with caplog.at_level(logging.ERROR, logger="fake_udi"):
+        controller._webhookParamsHandler({"webhook_host": "evil.example.com"})
+    assert host() == "my.isy.io"
+    assert "evil.example.com" in caplog.text and "not supported" in caplog.text
 
 
 # --- boilerplate regeneration ---
@@ -225,6 +363,56 @@ async def test_regenerating_a_legacy_webhook_plugin_keeps_the_direct_subscriptio
     assert "_webhookHandler" not in source and "webhook_test" not in source and "WEBHOOK_TEST" not in source
 
 
+@pytest.mark.asyncio
+async def test_regenerating_a_configurable_plugin_is_a_no_op(tmp_path):
+    args = _args(server_entry=_hook_entry("configurable", customParams={"api_key": ""}), custom_param_docs="Key docs.")
+    assert "error" not in await _generate(tmp_path, args)
+    before = (tmp_path / "acme_hook" / "plugin.py").read_text()
+    result = await regenerate_plugin_boilerplate(
+        _FakeNuCoreInterface(), {"location": "acme_hook"}, plugin_output_root=str(tmp_path)
+    )
+    assert "error" not in result, result
+    after = (tmp_path / "acme_hook" / "plugin.py").read_text()
+    assert after == before
+    assert after.count("webhook_host: the portal") == 1
+
+
+@pytest.mark.asyncio
+async def test_regenerating_a_plugin_with_no_stored_webhook_host_asks_for_a_choice(tmp_path):
+    assert "error" not in await _generate(tmp_path, _args())
+    inputs_path = tmp_path / "acme_hook" / "generation_inputs.json"
+    inputs = json.loads(inputs_path.read_text())
+    del inputs["server_entry"]["webhook_host"]  # what a plugin generated by 4.5.0 looks like
+    inputs_path.write_text(json.dumps(inputs))
+    before = (tmp_path / "acme_hook" / "plugin.py").read_text()
+
+    result = await regenerate_plugin_boilerplate(
+        _FakeNuCoreInterface(), {"location": "acme_hook"}, plugin_output_root=str(tmp_path)
+    )
+    assert "error" in result
+    assert "webhook_host" in result["error"] and "generate_plugin_scaffold" in result["error"]
+    assert (tmp_path / "acme_hook" / "plugin.py").read_text() == before
+
+
+@pytest.mark.asyncio
+async def test_a_pre_test_button_webhook_plugin_needs_no_webhook_host_to_regenerate(tmp_path):
+    assert "error" not in await _generate(tmp_path, _args())
+    inputs_path = tmp_path / "acme_hook" / "generation_inputs.json"
+    inputs = json.loads(inputs_path.read_text())
+    del inputs["server_entry"]["webhook_host"]
+    controller = _controller_nodedef(inputs["profile"])
+    controller["properties"] = [p for p in controller["properties"] if p["id"] != "WEBHOOK_TEST"]
+    controller["cmds"]["accepts"] = [c for c in controller["cmds"]["accepts"] if c["id"] != "WEBHOOK_TEST"]
+    inputs["profile"]["editors"] = [e for e in inputs["profile"]["editors"] if e["id"] != "ED_WEBHOOK_TEST"]
+    inputs_path.write_text(json.dumps(inputs))
+
+    result = await regenerate_plugin_boilerplate(
+        _FakeNuCoreInterface(), {"location": "acme_hook"}, plugin_output_root=str(tmp_path)
+    )
+    assert "error" not in result, result
+    assert "webhook_host" not in (tmp_path / "acme_hook" / "plugin.py").read_text()
+
+
 # --- generated code, executed against a fake udi_interface ---
 
 
@@ -241,14 +429,19 @@ class _FakePoly:
     def __init__(self, config):
         self._config = config
         self.webhook_start_args = []
+        self.subscriptions = []
+        self.custom_params_doc = None
 
     def __getattr__(self, name):
         if name.isupper():
             return name
         raise AttributeError(name)
 
-    def subscribe(self, *args, **kwargs):
-        pass
+    def subscribe(self, topic, callback, *args, **kwargs):
+        self.subscriptions.append((topic, callback.__name__))
+
+    def setCustomParamsDoc(self, doc):
+        self.custom_params_doc = doc
 
     def addNode(self, *args, **kwargs):
         pass
@@ -309,11 +502,9 @@ def test_webhook_start_is_given_the_project_name(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_webhook_url_uses_the_portal_host_for_the_store(controller):
-    controller.poly._config = {"uuid": "u1", "profileNum": 3, "store": "production"}
+async def test_webhook_url_is_built_from_the_chosen_host_and_the_config(controller):
+    controller.poly._config = {"uuid": "u1", "profileNum": 3}
     assert controller.webhook_url() == "https://my.isy.io/api/eisy/pg3/webhook/noresponse/u1/3"
-    controller.poly._config = {"uuid": "u1", "profileNum": 3, "store": "Local"}
-    assert controller.webhook_url() == "https://dev.isy.io/api/eisy/pg3/webhook/noresponse/u1/3"
     controller.poly._config = {}
     assert controller.webhook_url() is None
 
@@ -338,7 +529,7 @@ async def test_calls_with_the_secret_reach_handle_webhook_from_header_or_query(c
 
 @pytest.mark.asyncio
 async def test_secret_check_can_be_turned_off_for_providers_that_cannot_send_one(tmp_path, monkeypatch):
-    args = _args(server_entry={"name": "AcmeHook", "webhook_enabled": True, "webhook_verify_secret": False})
+    args = _args(server_entry={"name": "AcmeHook", "webhook_enabled": True, "webhook_host": "my.isy.io", "webhook_verify_secret": False})
     assert "error" not in await _generate(tmp_path, args)
     controller, _ = _load_controller(tmp_path, monkeypatch)
     controller._webhookHandler({"headers": {}, "body": "unsigned"})

@@ -233,9 +233,14 @@ specifically asking which product or OS they're running. Never hedge or guess ab
 - **What the generated webhook support gives a `webhook_enabled` plugin** (tool-generated into
   `plugin.py`; never write, override or redeclare any of it):
   - `self.webhook_url()` -- the public URL the third-party service must POST to
-    (`https://my.isy.io/api/eisy/pg3/webhook/noresponse/<uuid>/<slot>`; `dev.isy.io` for a local
-    store). It returns `None` until the host's config has arrived, so call it from `start()` or
-    later (never from `__init__`), and never build this URL yourself or ask the customer for it.
+    (`https://<portal>/api/eisy/pg3/webhook/noresponse/<uuid>/<slot>`, where `<portal>` is
+    `self.webhook_host`: the `server_entry.webhook_host` the developer chose, or -- for
+    `configurable` -- the customer's `webhook_host` setting, `my.isy.io` or `dev.isy.io`). It returns
+    `None` until the host's config has arrived, so call it from `start()` or later (never from
+    `__init__`), and never build this URL yourself or ask the customer for it. When the portal is
+    `configurable` and the customer changes it, the URL changes too: make sure the provider is
+    re-registered (`start()` already does it on every start; do it again from `parameterHandler`
+    only if the provider can't simply be told on the next start).
   - `self.webhook_secret` -- a random shared secret, **new on every plugin start**. Every inbound
     call must carry it, as a `pragma` header or a `pragma` query parameter (append
     `?pragma=<secret>` to the URL when the provider can't set headers), or it is dropped before
@@ -248,7 +253,7 @@ specifically asking which product or OS they're running. Never hedge or guess ab
   - A **"Test webhook" button** on the Controller (command `WEBHOOK_TEST`, result property
     `WEBHOOK_TEST`, editor `ED_WEBHOOK_TEST`, method `webhook_test`): it posts to the plugin's own
     `webhook_url()` and waits for it to come back through the portal, reporting Success, Timeout,
-    Failure, "Remote connection offline" (HTTP 503: PG3 remote connection not active on my.isy.io)
+    Failure, "Remote connection offline" (HTTP 503: PG3 remote connection not active on the portal)
     or "Not authorized" (HTTP 423: this eisy's uuid isn't in the portal account, licensed and
     authorized). Those three ids are reserved -- `generate_plugin_scaffold` adds them to the
     Controller's nodedef for you, replaces any author-supplied entry with the same id, and rejects
@@ -377,14 +382,23 @@ no single tool's schema can state on its own.
      to *receive* inbound calls pushed from a third-party service (e.g. a security camera's own
      cloud posting an event to this plugin), not merely to call out to one -- most integrations
      still only poll. Enabling it also requires the real eisy/polisy host to be running PG3x with
-     PG3 remote access configured and active on `my.isy.io` (a system/installer-level setting this
-     tool can't verify or turn on) -- ask whether that's already true rather than assuming it, and
-     say plainly if it isn't that webhook delivery won't work until it is. When true,
+     PG3 remote access configured and active on the chosen portal (a system/installer-level setting
+     this tool can't verify or turn on) -- ask whether that's already true rather than assuming it,
+     and say plainly if it isn't that webhook delivery won't work until it is. When true,
      `override_bodies` must include a `handle_webhook` entry -- `generate_plugin_scaffold` refuses
      otherwise -- and the tool generates `webhook_url()`/`webhook_secret`, the shared-secret check
      and the "Test webhook" button for you (see "What the generated webhook support gives a
      `webhook_enabled` plugin"). Set `webhook_verify_secret: false` only when the provider can
      send neither a custom header nor a query-string secret.
+     **Always ask the developer which portal the webhook address should use, and set
+     `server_entry.webhook_host` to their answer -- never choose it yourself, and never infer it
+     from the store or anything else** (`generate_plugin_scaffold` refuses without it). The three
+     answers: `my.isy.io` (the production portal), `dev.isy.io` (the development portal), or
+     `configurable` (the customer picks between those two in the plugin's config page; the tool adds
+     a reserved `webhook_host` custom parameter, its documentation and the code that reads it, so
+     don't put `webhook_host` in `customParams` or `custom_param_docs` yourself). Tell the developer
+     what `configurable` means for the customer (one extra field to set, plus a plugin restart after
+     changing it) when you ask.
    - **Deciding `server_entry.discover`.** Set it to `true` when the plugin finds devices (or
      anything else) on demand -- e.g. a hub/bridge/cloud account whose devices the customer adds
      later -- so the UI shows a "Discover" button that fires the `polyglot.DISCOVER` event. Leave

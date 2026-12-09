@@ -51,6 +51,37 @@ WEBHOOK_TEST_ID = "WEBHOOK_TEST"
 WEBHOOK_TEST_EDITOR_ID = "ED_WEBHOOK_TEST"
 WEBHOOK_TEST_METHOD = "webhook_test"
 
+# The portal a webhook_enabled plugin's public URL points at is the developer's explicit choice
+# (server_entry.webhook_host), never guessed from the host's store: one of the two portals, fixed,
+# or WEBHOOK_HOST_CONFIGURABLE, which gives the customer a reserved custom parameter to pick between
+# them (falling back to WEBHOOK_HOST_DEFAULT on an empty or unsupported value).
+WEBHOOK_HOSTS = ("my.isy.io", "dev.isy.io")
+WEBHOOK_HOST_DEFAULT = "my.isy.io"
+WEBHOOK_HOST_CONFIGURABLE = "configurable"
+WEBHOOK_HOST_PARAM = "webhook_host"
+WEBHOOK_HOST_CHOICES = (*WEBHOOK_HOSTS, WEBHOOK_HOST_CONFIGURABLE)
+
+# Appended by the tool to custom_param_docs in configurable mode: the field is tool-generated, so its
+# documentation is too. Plain sentences, so it reads correctly whether the author's docs are markdown,
+# html or text.
+WEBHOOK_HOST_PARAM_DOCS = (
+    f"{WEBHOOK_HOST_PARAM}: the portal this plugin's webhook address uses. Enter {WEBHOOK_HOSTS[0]} "
+    f"(the production portal) or {WEBHOOK_HOSTS[1]} (the development portal). Leave it as "
+    f"{WEBHOOK_HOST_DEFAULT} unless you were told to use the development portal. Restart the plugin "
+    "after changing it so the new address is registered with the service."
+)
+
+
+def with_webhook_host_docs(custom_param_docs: str | None, webhook_host: str | None) -> str | None:
+    """*custom_param_docs* with the reserved ``webhook_host`` field's documentation appended when
+    *webhook_host* is ``"configurable"`` (the author's docs are kept verbatim; with none, the
+    appended paragraph is all there is), unchanged otherwise."""
+    if webhook_host != WEBHOOK_HOST_CONFIGURABLE:
+        return custom_param_docs
+    if custom_param_docs and custom_param_docs.strip():
+        return custom_param_docs.rstrip() + "\n\n" + WEBHOOK_HOST_PARAM_DOCS
+    return WEBHOOK_HOST_PARAM_DOCS
+
 # The one mDNS/Bonjour override, present only when server_entry.mdns_enabled is true -- required
 # for the same reason as WEBHOOK_OVERRIDE_METHOD: a no-op default would silently drop every
 # response the platform sends back after search_mdns()/poly.bonjour() is called.
@@ -141,6 +172,7 @@ def render_init(
     custom_typed_params: list[dict] | None = None,
     webhook_test_enabled: bool = False,
     webhook_name: str | None = None,
+    webhook_host_configurable: bool = False,
 ) -> str:
     """The Controller's ``__init__`` method body (full ``def __init__...``
     through the final ``self.poly.addNode(self, conn_status='ST')``) -- the
@@ -231,6 +263,10 @@ def render_init(
     keeps the legacy direct subscription byte-for-byte, which is what
     ``regenerate_plugin_boilerplate`` relies on for plugins generated before the test button
     existed (their stored profile has no reserved ``WEBHOOK_TEST`` driver/command to back it).
+
+    *webhook_host_configurable* (only with *webhook_test_enabled*) additionally subscribes the
+    tool-generated ``_webhookParamsHandler`` to ``CUSTOMPARAMS``, which reads the customer's choice
+    of portal from the reserved ``webhook_host`` custom parameter.
 
     *controller_address* is this plugin's own fixed Controller address, the
     literal string ``"ctl"`` (see ``handlers/scaffold.py``'s guard 4a) --
@@ -336,6 +372,8 @@ def render_init(
     if webhook_enabled:
         if webhook_test_enabled:
             lines.append("        self.poly.subscribe(self.poly.WEBHOOK, self._webhookHandler)")
+            if webhook_host_configurable:
+                lines.append("        self.poly.subscribe(self.poly.CUSTOMPARAMS, self._webhookParamsHandler)")
             lines.append(f"        self.poly.webhookStart({{'name': {(webhook_name or controller_node_name)!r}}})")
         else:
             lines.append(f"        self.poly.subscribe(self.poly.WEBHOOK, self.{WEBHOOK_OVERRIDE_METHOD})")
@@ -350,6 +388,7 @@ _WEBHOOK_SUPPORT_TEMPLATE = r'''    # --- webhook support (tool-generated; regen
     # sees calls that passed the secret check and are not this plugin's own connectivity test.
     webhook_verify_secret = __VERIFY_SECRET__
     webhook_test_timeout_seconds = 5
+    webhook_host = __HOST__
 
     def webhook_url(self):
         """The public URL a third party POSTs to so the call reaches handle_webhook, or None
@@ -360,8 +399,7 @@ _WEBHOOK_SUPPORT_TEMPLATE = r'''    # --- webhook support (tool-generated; regen
         if not uuid or slot is None:
             LOGGER.warning('webhook_url(): uuid/profileNum are not known yet.')
             return None
-        host = 'dev.isy.io' if str(config.get('store') or '').lower() == 'local' else 'my.isy.io'
-        return f"https://{host}/api/eisy/pg3/webhook/noresponse/{uuid}/{slot}"
+        return f"https://{self.webhook_host}/api/eisy/pg3/webhook/noresponse/{uuid}/{slot}"
 
     def _webhookHandler(self, data):
         try:
@@ -420,7 +458,7 @@ _WEBHOOK_SUPPORT_TEMPLATE = r'''    # --- webhook support (tool-generated; regen
             status = error.response.status_code if error.response is not None else None
             if status == 503:
                 LOGGER.error(
-                    "MQTT connection not online. On my.isy.io, please check Select Tool | PG3 | Remote "
+                    f"MQTT connection not online. On {self.webhook_host}, please check Select Tool | PG3 | Remote "
                     "connection. It has to be active. If you don't see the option, your device does not "
                     "support it. Make sure you are using an eisy at 5.6.0 or more recent, or a Polisy "
                     "using PG3x."
@@ -465,8 +503,24 @@ _WEBHOOK_SUPPORT_TEMPLATE = r'''    # --- webhook support (tool-generated; regen
             LOGGER.error(f"Webhook test message timed out after {self.webhook_test_timeout_seconds} seconds.")
 '''
 
+# Only in configurable mode: the one reader of the customer's reserved 'webhook_host' custom parameter.
+# An unsupported value is an error, not a pass-through: it would otherwise send the postback URL (which
+# contains this eisy's uuid) to an arbitrary host.
+_WEBHOOK_PARAMS_HANDLER_TEMPLATE = r'''
+    def _webhookParamsHandler(self, params):
+        requested = ''
+        if isinstance(params, dict):
+            requested = str(params.get('__PARAM__') or '').strip().lower()
+        if requested in __HOSTS__:
+            self.webhook_host = requested
+            return
+        if requested:
+            LOGGER.error(f"__PARAM__ '{requested}' is not supported; use one of __HOSTS_TEXT__. Using __DEFAULT__.")
+        self.webhook_host = '__DEFAULT__'
+'''
 
-def render_webhook_support_methods(*, verify_secret: bool = True) -> str:
+
+def render_webhook_support_methods(*, verify_secret: bool = True, host: str) -> str:
     """The tool-generated webhook section of the Controller class (see ``render_init``'s
     *webhook_test_enabled*): ``webhook_url()``, the ``_webhookHandler`` WEBHOOK subscriber
     (shared-secret check, then the connectivity test or ``handle_webhook``), and the
@@ -474,8 +528,28 @@ def render_webhook_support_methods(*, verify_secret: bool = True) -> str:
     0 not tested, 1 testing, 2 success, 3 timeout, 4 failure, 5 portal remote connection offline
     (HTTP 503), 6 not authorized (HTTP 423) -- modeled on the ring plugin's own webhook test.
     *verify_secret* False (``server_entry.webhook_verify_secret: false``) lets real inbound calls
-    through without the secret, for providers that cannot send one; the test still verifies it."""
-    return _WEBHOOK_SUPPORT_TEMPLATE.replace("__VERIFY_SECRET__", "True" if verify_secret else "False")
+    through without the secret, for providers that cannot send one; the test still verifies it.
+
+    *host* is ``server_entry.webhook_host``: one of ``WEBHOOK_HOSTS`` (the class attribute
+    ``webhook_host`` is that fixed portal) or ``"configurable"`` (it starts as
+    ``WEBHOOK_HOST_DEFAULT`` and the extra ``_webhookParamsHandler`` -- subscribed by
+    ``render_init(webhook_host_configurable=True)`` -- updates it from the customer's reserved
+    ``webhook_host`` custom parameter). Anything else raises ``ValueError``: the portal is never
+    guessed."""
+    if host not in WEBHOOK_HOST_CHOICES:
+        raise ValueError(f"webhook host must be one of {list(WEBHOOK_HOST_CHOICES)}, got {host!r}")
+    configurable = host == WEBHOOK_HOST_CONFIGURABLE
+    source = _WEBHOOK_SUPPORT_TEMPLATE.replace("__VERIFY_SECRET__", "True" if verify_secret else "False").replace(
+        "__HOST__", repr(WEBHOOK_HOST_DEFAULT if configurable else host)
+    )
+    if configurable:
+        source += (
+            _WEBHOOK_PARAMS_HANDLER_TEMPLATE.replace("__HOSTS_TEXT__", " or ".join(WEBHOOK_HOSTS))
+            .replace("__HOSTS__", repr(WEBHOOK_HOSTS))
+            .replace("__PARAM__", WEBHOOK_HOST_PARAM)
+            .replace("__DEFAULT__", WEBHOOK_HOST_DEFAULT)
+        )
+    return source
 
 
 def render_private_wiring_methods(*, authorize: bool, file_manager: bool = False, mdns_enabled: bool = False) -> str:

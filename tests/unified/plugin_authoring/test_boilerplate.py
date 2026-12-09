@@ -425,7 +425,7 @@ async def test_authorize_and_ai_enabled_are_preserved_across_refresh(tmp_path):
 @pytest.mark.asyncio
 async def test_webhook_enabled_preserved_across_refresh(tmp_path):
     args = _base_args(
-        server_entry={"name": "AcmePool", "webhook_enabled": True},
+        server_entry={"name": "AcmePool", "webhook_enabled": True, "webhook_host": "my.isy.io"},
         override_bodies={
             "start": 'def start(self):\n    LOGGER.info("custom start")\n',
             "handle_webhook": "def handle_webhook(self, data):\n    pass\n",
