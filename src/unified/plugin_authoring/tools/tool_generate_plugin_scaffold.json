@@ -100,7 +100,11 @@
           },
           "webhook_enabled": {
             "type": "boolean",
-            "description": "True only if this plugin needs to receive inbound webhook calls pushed from a third-party service (not merely to call out to one -- most integrations only poll). Requires the eisy/polisy host to be running PG3x with PG3 remote access configured and active on my.isy.io -- a system/installer-level precondition this tool cannot verify or enable; ask rather than assume. Defaults to false. When true, override_bodies must include a 'handle_webhook' entry."
+            "description": "True only if this plugin needs to receive inbound webhook calls pushed from a third-party service (not merely to call out to one -- most integrations only poll). Requires the eisy/polisy host to be running PG3x with PG3 remote access configured and active on my.isy.io -- a system/installer-level precondition this tool cannot verify or enable; ask rather than assume. Defaults to false. When true, override_bodies must include a 'handle_webhook' entry. The tool then also generates, never to be authored or overridden: self.webhook_url() (the public URL to register with the third party; None until config arrives, so use it from start() or later), self.webhook_secret (a random shared secret, new on every start, that every inbound call must present as a 'pragma' header or query parameter or it is dropped before handle_webhook), and a 'Test webhook' button on the Controller (reserved ids WEBHOOK_TEST and ED_WEBHOOK_TEST are added to the controller nodedef for you). handle_webhook receives {headers (lowercase names), query, body (raw string)}."
+          },
+          "webhook_verify_secret": {
+            "type": "boolean",
+            "description": "Only meaningful with webhook_enabled. Defaults to true: inbound calls without the plugin's current webhook_secret (as a 'pragma' header or query parameter) are dropped. Set false only when the third-party service can send neither a custom header nor a query-string secret; the endpoint is then unauthenticated, so say so plainly. The Test webhook button always verifies the secret."
           },
           "mdns_enabled": {
             "type": "boolean",

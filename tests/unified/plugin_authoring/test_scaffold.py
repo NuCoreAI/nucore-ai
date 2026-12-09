@@ -584,9 +584,12 @@ async def test_webhook_enabled_true_adds_webhook_subscription_and_start_call(tmp
     result = await _generate(tmp_path, args)
     assert "error" not in result
     source = (tmp_path / "acme_pool" / "plugin.py").read_text()
-    assert "self.poly.subscribe(self.poly.WEBHOOK, self.handle_webhook)" in source
-    assert "self.poly.webhookStart()" in source
+    # WEBHOOK goes through the tool-generated secret-checking wrapper, never straight to handle_webhook.
+    assert "self.poly.subscribe(self.poly.WEBHOOK, self._webhookHandler)" in source
+    assert "self.poly.subscribe(self.poly.WEBHOOK, self.handle_webhook)" not in source
+    assert "self.poly.webhookStart({'name': 'AcmePool'})" in source
     assert "def handle_webhook(self, data):" in source
+    assert "def webhook_test(self, command=None):" in source
 
 
 @pytest.mark.asyncio

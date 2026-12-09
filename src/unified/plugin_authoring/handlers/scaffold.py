@@ -236,6 +236,66 @@ def _ensure_controller_st_property(raw_profile: dict[str, Any]) -> None:
         editors.append(copy.deepcopy(_CONTROLLER_ST_EDITOR))
 
 
+_WEBHOOK_TEST_PROPERTY = {
+    "id": plugin_skeleton.WEBHOOK_TEST_ID,
+    "name": "Webhook test",
+    "editor": plugin_skeleton.WEBHOOK_TEST_EDITOR_ID,
+}
+_WEBHOOK_TEST_EDITOR = {
+    "id": plugin_skeleton.WEBHOOK_TEST_EDITOR_ID,
+    "ranges": [
+        {
+            "subset": "0-6",
+            "uom": "25",
+            "names": {
+                "0": "Not tested",
+                "1": "Testing...",
+                "2": "Success",
+                "3": "Timeout",
+                "4": "Failure",
+                "5": "Remote connection offline",
+                "6": "Not authorized",
+            },
+        }
+    ],
+}
+_WEBHOOK_TEST_COMMAND = {"id": plugin_skeleton.WEBHOOK_TEST_ID, "name": "Test webhook"}
+
+
+def _sync_webhook_test_profile(raw_profile: dict[str, Any], enabled: bool) -> None:
+    """Makes the Controller nodedef carry exactly the tool-generated "Test webhook" pieces when
+    *enabled* (the ``WEBHOOK_TEST`` result property, its ``ED_WEBHOOK_TEST`` editor and the
+    ``WEBHOOK_TEST`` accepted command), and none of them otherwise -- the same idempotent
+    remove-then-append approach ``_ensure_controller_st_property`` uses for ``ST``, so a profile
+    read back from a previous generation (which already contains the injected pieces) and sent
+    again neither duplicates nor collides with them. The three ids are reserved: an
+    author-supplied entry with one of them is replaced by the canonical one. Mutates
+    *raw_profile* in place."""
+    for nodedef in raw_profile.get("nodedefs") or []:
+        if isinstance(nodedef, dict) and nodedef.get("id") == "controller":
+            properties = nodedef.setdefault("properties", [])
+            properties[:] = [
+                p for p in properties if not (isinstance(p, dict) and p.get("id") == plugin_skeleton.WEBHOOK_TEST_ID)
+            ]
+            cmds = nodedef.setdefault("cmds", {})
+            cmds.setdefault("sends", [])
+            accepts = cmds.setdefault("accepts", [])
+            accepts[:] = [
+                c for c in accepts if not (isinstance(c, dict) and c.get("id") == plugin_skeleton.WEBHOOK_TEST_ID)
+            ]
+            if enabled:
+                properties.append(dict(_WEBHOOK_TEST_PROPERTY))
+                accepts.append(dict(_WEBHOOK_TEST_COMMAND))
+            break
+
+    editors = raw_profile.setdefault("editors", [])
+    editors[:] = [
+        e for e in editors if not (isinstance(e, dict) and e.get("id") == plugin_skeleton.WEBHOOK_TEST_EDITOR_ID)
+    ]
+    if enabled:
+        editors.append(copy.deepcopy(_WEBHOOK_TEST_EDITOR))
+
+
 # Moved to profile_authoring.py (as the public wrap_wire_profile_as_catalog) so
 # validate_profile itself can wrap a wire-shaped document before validating, not just this
 # module's own guard 4 -- see that function's docstring. Aliased back here under the original
@@ -398,18 +458,30 @@ def _assemble_plugin_py(
     controller_command_dispatch: dict[str, str],
     custom_param_docs: str | None = None,
     custom_typed_params: list[dict] | None = None,
+    webhook_test_enabled: bool = False,
+    webhook_verify_secret: bool = True,
+    webhook_name: str | None = None,
 ) -> str:
+    webhook_test_enabled = webhook_enabled and webhook_test_enabled
+    controller_drivers = ["{'driver': 'ST', 'value': 0, 'uom': 25, 'name': 'Status'}"]
+    if webhook_test_enabled:
+        controller_drivers.append(
+            f"{{'driver': {plugin_skeleton.WEBHOOK_TEST_ID!r}, 'value': 0, 'uom': 25, 'name': 'Webhook test'}}"
+        )
     parts = [
         _module_header(f"{controller_class} controller"),
         "from __future__ import annotations\n\n",
+        *(["import hmac\n"] if webhook_test_enabled else []),
         "import json\n",
         "import os\n",
+        *(["import secrets\n"] if webhook_test_enabled else []),
         "import threading\n",
+        *(["import requests\n"] if webhook_test_enabled else []),
         "import udi_interface\n\n",
         "LOGGER = udi_interface.LOGGER\n\n\n",
         f"class {controller_class}(udi_interface.Node):\n",
         f"    id = {controller_node_id!r}\n",
-        "    drivers = [{'driver': 'ST', 'value': 0, 'uom': 25, 'name': 'Status'}]\n",
+        f"    drivers = [{', '.join(controller_drivers)}]\n",
         plugin_skeleton.render_init(
             node_classes=node_classes,
             authorize=authorize,
@@ -420,8 +492,15 @@ def _assemble_plugin_py(
             custom_typed_params=custom_typed_params,
             controller_address=controller_address,
             controller_node_name=controller_node_name,
+            webhook_test_enabled=webhook_test_enabled,
+            webhook_name=webhook_name,
         ),
         "\n",
+        *(
+            [plugin_skeleton.render_webhook_support_methods(verify_secret=webhook_verify_secret), "\n"]
+            if webhook_test_enabled
+            else []
+        ),
         plugin_skeleton.render_private_wiring_methods(
             authorize=authorize, file_manager=file_manager, mdns_enabled=mdns_enabled
         ),
@@ -433,6 +512,8 @@ def _assemble_plugin_py(
     for cmd_id, method_name in controller_command_dispatch.items():
         if method_name in plugin_skeleton.BASE_OVERRIDE_METHODS:
             continue  # reuses the override stub already emitted above, never re-stubbed
+        if webhook_test_enabled and method_name == plugin_skeleton.WEBHOOK_TEST_METHOD:
+            continue  # tool-generated by render_webhook_support_methods, never an override
         body = override_bodies.get(method_name) or plugin_skeleton.default_override_method(method_name)
         parts.append(_reindent_method(body) + "\n")
     if ai_enabled:
@@ -909,6 +990,10 @@ async def generate_plugin_scaffold(
                      "generated Controller class always claims this reserved id"
         }
     _ensure_controller_st_property(raw_profile)
+    # Read ahead of the full server_entry validation below: the webhook test button's profile
+    # pieces have to be in place before validate_profile runs on the final profile.
+    webhook_test_enabled = bool((_coerce_json_object(args.get("server_entry")) or {}).get("webhook_enabled"))
+    _sync_webhook_test_profile(raw_profile, webhook_test_enabled)
     controller_node_id = "controller"
     controller_address = "ctl"
 
@@ -929,6 +1014,8 @@ async def generate_plugin_scaffold(
     new_command_override_names = {
         name for name in controller_command_dispatch.values() if name not in plugin_skeleton.BASE_OVERRIDE_METHODS
     }
+    if webhook_test_enabled:
+        new_command_override_names.discard(plugin_skeleton.WEBHOOK_TEST_METHOD)
 
     server_entry_input = _coerce_json_object(args.get("server_entry"))
     if server_entry_input is None:
@@ -1012,6 +1099,9 @@ async def generate_plugin_scaffold(
         return {"error": FILE_UPLOAD_REMOVED_ERROR}
     file_manager = bool(server_entry_input.get("fileManager"))
     webhook_enabled = bool(server_entry_input.get("webhook_enabled"))
+    webhook_verify_secret = server_entry_input.get("webhook_verify_secret", True)
+    if not isinstance(webhook_verify_secret, bool):
+        return {"error": "server_entry.webhook_verify_secret must be true or false"}
     mdns_enabled = bool(server_entry_input.get("mdns_enabled"))
     ai_tools = server_entry_input.get("aiTools") or []
     if not isinstance(ai_tools, list):
@@ -1058,6 +1148,9 @@ async def generate_plugin_scaffold(
         controller_command_dispatch=controller_command_dispatch,
         custom_param_docs=custom_param_docs,
         custom_typed_params=custom_typed_params,
+        webhook_test_enabled=webhook_test_enabled,
+        webhook_verify_secret=webhook_verify_secret,
+        webhook_name=project_name.strip(),
     )
     main_py = plugin_skeleton.render_main_py(
         controller_module,

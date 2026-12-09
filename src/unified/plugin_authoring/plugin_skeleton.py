@@ -42,6 +42,15 @@ AI_REQUEST_OVERRIDE_METHOD = "handle_custom_request"
 # AI_REQUEST_OVERRIDE_METHOD.
 WEBHOOK_OVERRIDE_METHOD = "handle_webhook"
 
+# Reserved ids for the tool-generated "Test webhook" button every webhook_enabled plugin gets (never
+# LLM-authored): a Controller property holding the last test's result, its editor, and a Controller
+# command whose dispatch method is the lowercased command id (see controller_command_method_name).
+# No standard property id fits (lookup_property_id has nothing for webhook/test), so this is an
+# invented, descriptive id per the system prompt's own id rule.
+WEBHOOK_TEST_ID = "WEBHOOK_TEST"
+WEBHOOK_TEST_EDITOR_ID = "ED_WEBHOOK_TEST"
+WEBHOOK_TEST_METHOD = "webhook_test"
+
 # The one mDNS/Bonjour override, present only when server_entry.mdns_enabled is true -- required
 # for the same reason as WEBHOOK_OVERRIDE_METHOD: a no-op default would silently drop every
 # response the platform sends back after search_mdns()/poly.bonjour() is called.
@@ -130,6 +139,8 @@ def render_init(
     controller_node_name: str,
     custom_param_docs: str | None = None,
     custom_typed_params: list[dict] | None = None,
+    webhook_test_enabled: bool = False,
+    webhook_name: str | None = None,
 ) -> str:
     """The Controller's ``__init__`` method body (full ``def __init__...``
     through the final ``self.poly.addNode(self, conn_status='ST')``) -- the
@@ -211,6 +222,16 @@ def render_init(
     codegen let the two flags fall out of sync, which should fail loudly, not
     be swallowed.
 
+    *webhook_test_enabled* (only meaningful with *webhook_enabled*) switches on the
+    tool-generated webhook support (``render_webhook_support_methods``): ``WEBHOOK`` is then
+    subscribed to ``self._webhookHandler`` -- which checks the shared secret, completes this
+    plugin's own connectivity test, and only then forwards to ``handle_webhook`` -- instead of
+    straight to ``handle_webhook``, ``self.webhook_secret`` is created here, and
+    ``webhookStart`` is given ``{"name": webhook_name}`` the way the ring plugin does. False
+    keeps the legacy direct subscription byte-for-byte, which is what
+    ``regenerate_plugin_boilerplate`` relies on for plugins generated before the test button
+    existed (their stored profile has no reserved ``WEBHOOK_TEST`` driver/command to back it).
+
     *controller_address* is this plugin's own fixed Controller address, the
     literal string ``"ctl"`` (see ``handlers/scaffold.py``'s guard 4a) --
     ``primary`` and ``address`` both default to it (this Controller is its own primary,
@@ -246,6 +267,16 @@ def render_init(
         "        self.configDone = threading.Condition()",
         "        self.configDoneAlready = False",
     ]
+    if webhook_enabled and webhook_test_enabled:
+        lines.extend(
+            [
+                "        # Webhook support (see the generated webhook section below).",
+                "        self.webhook_secret = secrets.token_urlsafe(16)",
+                "        self._webhook_test_lock = threading.Lock()",
+                "        self._webhook_test_nonce = None",
+                "        self._webhook_test_timer = None",
+            ]
+        )
     if file_manager:
         lines.extend(
             [
@@ -303,10 +334,148 @@ def render_init(
     if file_manager:
         lines.append("        self.poly.subscribe(self.poly.FILES, self.__filesHandler)")
     if webhook_enabled:
-        lines.append(f"        self.poly.subscribe(self.poly.WEBHOOK, self.{WEBHOOK_OVERRIDE_METHOD})")
-        lines.append("        self.poly.webhookStart()")
+        if webhook_test_enabled:
+            lines.append("        self.poly.subscribe(self.poly.WEBHOOK, self._webhookHandler)")
+            lines.append(f"        self.poly.webhookStart({{'name': {(webhook_name or controller_node_name)!r}}})")
+        else:
+            lines.append(f"        self.poly.subscribe(self.poly.WEBHOOK, self.{WEBHOOK_OVERRIDE_METHOD})")
+            lines.append("        self.poly.webhookStart()")
     lines.append("        self.poly.addNode(self, conn_status='ST')")
     return "\n".join(lines) + "\n"
+
+
+_WEBHOOK_SUPPORT_TEMPLATE = r'''    # --- webhook support (tool-generated; regenerated, do not edit) ---
+    # webhook_url() and webhook_secret are for the override bodies: register both with the
+    # third-party service. _webhookHandler is the only WEBHOOK subscriber; handle_webhook only ever
+    # sees calls that passed the secret check and are not this plugin's own connectivity test.
+    webhook_verify_secret = __VERIFY_SECRET__
+    webhook_test_timeout_seconds = 5
+
+    def webhook_url(self):
+        """The public URL a third party POSTs to so the call reaches handle_webhook, or None
+        until the host's config (uuid/profileNum) has arrived."""
+        config = self.poly.getConfig() or {}
+        uuid = config.get('uuid')
+        slot = config.get('profileNum')
+        if not uuid or slot is None:
+            LOGGER.warning('webhook_url(): uuid/profileNum are not known yet.')
+            return None
+        host = 'dev.isy.io' if str(config.get('store') or '').lower() == 'local' else 'my.isy.io'
+        return f"https://{host}/api/eisy/pg3/webhook/noresponse/{uuid}/{slot}"
+
+    def _webhookHandler(self, data):
+        try:
+            if not isinstance(data, dict):
+                data = {}
+            headers = {str(k).lower(): v for k, v in (data.get('headers') or {}).items()}
+            query = data.get('query')
+            presented = headers.get('pragma')
+            if presented is None and isinstance(query, dict):
+                presented = query.get('pragma')
+            if isinstance(presented, (list, tuple)):
+                presented = presented[0] if presented else None
+            secret_ok = presented is not None and hmac.compare_digest(
+                str(presented).encode('utf-8'), self.webhook_secret.encode('utf-8')
+            )
+            test_nonce = headers.get('x-webhook-test')
+            if test_nonce is not None:
+                if secret_ok:
+                    self._webhook_test_finish(str(test_nonce), 2)
+                else:
+                    LOGGER.warning('Webhook test message ignored: wrong or missing pragma secret.')
+                return
+            if self.webhook_verify_secret and not secret_ok:
+                LOGGER.info('Webhook ignored: wrong or missing pragma secret.')
+                return
+        except Exception:
+            LOGGER.exception('Webhook pre-processing failed; the call is ignored.')
+            return
+        self.handle_webhook(data)
+
+    def webhook_test(self, command=None):
+        with self._webhook_test_lock:
+            if self._webhook_test_timer is not None:
+                self._webhook_test_timer.cancel()
+                self._webhook_test_timer = None
+            nonce = secrets.token_hex(8)
+            self._webhook_test_nonce = nonce
+            self.setDriver('WEBHOOK_TEST', 1, True, True)
+        threading.Thread(target=self._webhook_test_send, args=(nonce,), daemon=True).start()
+
+    def _webhook_test_send(self, nonce):
+        url = self.webhook_url()
+        if url is None:
+            LOGGER.error('Webhook test failed: the plugin does not know its uuid/profileNum yet.')
+            self._webhook_test_finish(nonce, 4)
+            return
+        try:
+            response = requests.post(
+                url,
+                headers={'pragma': self.webhook_secret, 'x-webhook-test': nonce},
+                json={'event': 'webhook-test'},
+                timeout=5,
+            )
+            response.raise_for_status()
+        except requests.exceptions.HTTPError as error:
+            status = error.response.status_code if error.response is not None else None
+            if status == 503:
+                LOGGER.error(
+                    "MQTT connection not online. On my.isy.io, please check Select Tool | PG3 | Remote "
+                    "connection. It has to be active. If you don't see the option, your device does not "
+                    "support it. Make sure you are using an eisy at 5.6.0 or more recent, or a Polisy "
+                    "using PG3x."
+                )
+                self._webhook_test_finish(nonce, 5)
+            elif status == 423:
+                LOGGER.error(
+                    f"Make sure that uuid {(self.poly.getConfig() or {}).get('uuid')} is in your portal "
+                    "account, has a license and is authorized."
+                )
+                self._webhook_test_finish(nonce, 6)
+            else:
+                LOGGER.error(f"Webhook test call to {url} failed with HTTP {status}: {error}")
+                self._webhook_test_finish(nonce, 4)
+            return
+        except Exception as error:
+            LOGGER.error(f"Webhook test call to {url} failed: {error}")
+            self._webhook_test_finish(nonce, 4)
+            return
+        LOGGER.info('Webhook test message sent successfully.')
+        with self._webhook_test_lock:
+            if nonce != self._webhook_test_nonce:
+                return
+            self._webhook_test_timer = threading.Timer(
+                self.webhook_test_timeout_seconds, self._webhook_test_finish, args=(nonce, 3)
+            )
+            self._webhook_test_timer.daemon = True
+            self._webhook_test_timer.start()
+
+    def _webhook_test_finish(self, nonce, state):
+        with self._webhook_test_lock:
+            if nonce != self._webhook_test_nonce:
+                return
+            self._webhook_test_nonce = None
+            if self._webhook_test_timer is not None:
+                self._webhook_test_timer.cancel()
+                self._webhook_test_timer = None
+            self.setDriver('WEBHOOK_TEST', state, True, True)
+        if state == 2:
+            LOGGER.info('Webhook test message received successfully.')
+        elif state == 3:
+            LOGGER.error(f"Webhook test message timed out after {self.webhook_test_timeout_seconds} seconds.")
+'''
+
+
+def render_webhook_support_methods(*, verify_secret: bool = True) -> str:
+    """The tool-generated webhook section of the Controller class (see ``render_init``'s
+    *webhook_test_enabled*): ``webhook_url()``, the ``_webhookHandler`` WEBHOOK subscriber
+    (shared-secret check, then the connectivity test or ``handle_webhook``), and the
+    ``webhook_test`` command behind the reserved ``WEBHOOK_TEST`` property/command. Result codes:
+    0 not tested, 1 testing, 2 success, 3 timeout, 4 failure, 5 portal remote connection offline
+    (HTTP 503), 6 not authorized (HTTP 423) -- modeled on the ring plugin's own webhook test.
+    *verify_secret* False (``server_entry.webhook_verify_secret: false``) lets real inbound calls
+    through without the secret, for providers that cannot send one; the test still verifies it."""
+    return _WEBHOOK_SUPPORT_TEMPLATE.replace("__VERIFY_SECRET__", "True" if verify_secret else "False")
 
 
 def render_private_wiring_methods(*, authorize: bool, file_manager: bool = False, mdns_enabled: bool = False) -> str:

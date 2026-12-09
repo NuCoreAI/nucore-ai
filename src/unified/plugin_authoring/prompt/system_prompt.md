@@ -182,7 +182,7 @@ specifically asking which product or OS they're running. Never hedge or guess ab
     window -- so `start()`'s body also shouldn't assume it's running near boot time; it's
     guaranteed to run at most once regardless of how it was unblocked.
   - For a `webhook_enabled` plugin specifically: the `WEBHOOK` subscription and the paired
-    `self.poly.webhookStart()` call both happen unconditionally in `__init__`, not gated behind the
+    `self.poly.webhookStart(...)` call both happen unconditionally in `__init__`, not gated behind the
     same `configDone` wait `start()`'s override is -- `handle_webhook` can fire at any time once the
     plugin process is up, before `CONFIG`/`CUSTOMPARAMS`/`CONFIGDONE` have ever arrived. Don't write
     it assuming customParams or discovered nodes are already available.
@@ -222,10 +222,39 @@ specifically asking which product or OS they're running. Never hedge or guess ab
 
 - **`handle_webhook`'s contract.** Signature is `handle_webhook(self, data)` -- `data` is delivered
   as a single positional argument (the same convention `shortPoll`/`longPoll` receive their
-  poll-type string, not `(self, key, data)`), carrying the inbound call's headers/querystring/body.
-  Call `self.poly.webhookResponse(body, status)` from inside it only when that specific webhook
-  endpoint needs an actual response back (the portal's "noresponse" endpoint variant doesn't);
-  never call `webhookResponse` from any other override.
+  poll-type string, not `(self, key, data)`), a dict with three keys: `headers` (a dict; header
+  names arrive lowercase, e.g. `data['headers'].get('content-type')`), `query` (a dict of the
+  querystring) and `body` (the **raw string** -- `json.loads(data['body'])` it yourself when the
+  provider sends JSON, and guard for a missing/empty/non-JSON body; use `.get()` for every
+  header/field, a provider can omit any of them). Call `self.poly.webhookResponse(body, status)`
+  from inside it only when that specific webhook endpoint needs an actual response back (the
+  portal's "noresponse" endpoint variant, which `webhook_url()` below returns, doesn't); never call
+  `webhookResponse` from any other override.
+- **What the generated webhook support gives a `webhook_enabled` plugin** (tool-generated into
+  `plugin.py`; never write, override or redeclare any of it):
+  - `self.webhook_url()` -- the public URL the third-party service must POST to
+    (`https://my.isy.io/api/eisy/pg3/webhook/noresponse/<uuid>/<slot>`; `dev.isy.io` for a local
+    store). It returns `None` until the host's config has arrived, so call it from `start()` or
+    later (never from `__init__`), and never build this URL yourself or ask the customer for it.
+  - `self.webhook_secret` -- a random shared secret, **new on every plugin start**. Every inbound
+    call must carry it, as a `pragma` header or a `pragma` query parameter (append
+    `?pragma=<secret>` to the URL when the provider can't set headers), or it is dropped before
+    `handle_webhook` ever runs. So `start()` must (re-)register the URL **and** the secret with the
+    provider on every start -- the same way the ring plugin re-subscribes with a fresh `pragma` --
+    and the README must say the customer needs no manual step. If the provider can send neither a
+    custom header nor a query string, set `server_entry.webhook_verify_secret` to `false` (real
+    calls are then accepted without the secret) and say plainly, in your reply and the README, that
+    the endpoint is then unauthenticated.
+  - A **"Test webhook" button** on the Controller (command `WEBHOOK_TEST`, result property
+    `WEBHOOK_TEST`, editor `ED_WEBHOOK_TEST`, method `webhook_test`): it posts to the plugin's own
+    `webhook_url()` and waits for it to come back through the portal, reporting Success, Timeout,
+    Failure, "Remote connection offline" (HTTP 503: PG3 remote connection not active on my.isy.io)
+    or "Not authorized" (HTTP 423: this eisy's uuid isn't in the portal account, licensed and
+    authorized). Those three ids are reserved -- `generate_plugin_scaffold` adds them to the
+    Controller's nodedef for you, replaces any author-supplied entry with the same id, and rejects
+    a `webhook_test` override -- so don't put them in the profile. `handle_webhook` never sees test
+    messages. Tell the customer in the README to press **Test webhook** on the controller after
+    installing, and what each result means.
 
 - **Test an already-installed plugin locally.** Once a plugin is installed on the device:
   - `list_installed_plugins` -- see what's installed and each one's `plugin_id`/`state`.
@@ -352,7 +381,10 @@ no single tool's schema can state on its own.
      tool can't verify or turn on) -- ask whether that's already true rather than assuming it, and
      say plainly if it isn't that webhook delivery won't work until it is. When true,
      `override_bodies` must include a `handle_webhook` entry -- `generate_plugin_scaffold` refuses
-     otherwise.
+     otherwise -- and the tool generates `webhook_url()`/`webhook_secret`, the shared-secret check
+     and the "Test webhook" button for you (see "What the generated webhook support gives a
+     `webhook_enabled` plugin"). Set `webhook_verify_secret: false` only when the provider can
+     send neither a custom header nor a query-string secret.
    - **Deciding `server_entry.discover`.** Set it to `true` when the plugin finds devices (or
      anything else) on demand -- e.g. a hub/bridge/cloud account whose devices the customer adds
      later -- so the UI shows a "Discover" button that fires the `polyglot.DISCOVER` event. Leave

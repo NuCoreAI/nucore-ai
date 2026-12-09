@@ -441,9 +441,10 @@ async def test_webhook_enabled_preserved_across_refresh(tmp_path):
     assert "error" not in result
 
     plugin_py = (plugin_dir / "plugin.py").read_text()
-    assert "self.poly.subscribe(self.poly.WEBHOOK, self.handle_webhook)" in plugin_py
-    assert "self.poly.webhookStart()" in plugin_py
+    assert "self.poly.subscribe(self.poly.WEBHOOK, self._webhookHandler)" in plugin_py
+    assert "self.poly.webhookStart({'name': 'AcmePool'})" in plugin_py
     assert "def handle_webhook(self, data):" in plugin_py
+    assert "def webhook_test(self, command=None):" in plugin_py
 
     main_py = (plugin_dir / "main.py").read_text()
     assert 'udi_interface.Interface([], {"enableWebhook": True})' in main_py

@@ -317,6 +317,22 @@ Stage 6's device detection.
    every generated plugin (not just webhook ones), matching this repo's own pinned version.
    Expected to be rare, like `ai_enabled` — most integrations only poll or call out, never receive
    inbound pushed calls.
+
+   Modeled on the `ring` plugin (UniversalDevicesInc/ring), a `webhook_enabled` plugin also gets
+   tool-generated support (`plugin_skeleton.render_webhook_support_methods`, never LLM-authored):
+   `WEBHOOK` is subscribed to a generated `_webhookHandler` that checks a per-process random secret
+   (`self.webhook_secret`, accepted as a `pragma` header or query parameter; opt out with
+   `server_entry.webhook_verify_secret: false`) and only then calls `handle_webhook`;
+   `self.webhook_url()` builds the portal postback URL (`my.isy.io`, or `dev.isy.io` for a local
+   store, `/api/eisy/pg3/webhook/noresponse/<uuid>/<profileNum>`); and a reserved Controller
+   property `WEBHOOK_TEST`, editor `ED_WEBHOOK_TEST` and command `WEBHOOK_TEST` (injected into the
+   profile next to `ST`, idempotently, and stripped when `webhook_enabled` is false) back a "Test
+   webhook" button that POSTs to the plugin's own URL and waits for it to return through the portal
+   (0 not tested, 1 testing, 2 success, 3 timeout, 4 failure, 5 remote connection offline = HTTP 503,
+   6 not authorized = HTTP 423). `regenerate_plugin_boilerplate` never touches `profile.json`, so it
+   emits this only for a plugin whose stored profile already has the reserved `WEBHOOK_TEST`
+   command; older webhook plugins keep the direct `handle_webhook` subscription until fully
+   regenerated.
 8. **File Manager (`fileManager`)** — `server_entry.fileManager` creates `files/` (`self.files_dir`), the
    folder customers edit, upload to and delete from through eisy-ui's File Manager. It is persisted
    like `persist/`, but customer-accessible (`persist/` is for persisted state customers must not

@@ -170,6 +170,14 @@ async def regenerate_plugin_boilerplate(
     new_command_override_names = {
         name for name in controller_command_dispatch.values() if name not in plugin_skeleton.BASE_OVERRIDE_METHODS
     }
+    # This tool never touches profile.json, so the webhook test button's driver/command only exist
+    # for a plugin whose stored profile already has them (generated after the button was added). An
+    # older webhook plugin keeps its direct handle_webhook subscription -- emitting the secret check
+    # and a driver its nodedef lacks would break it -- until it is fully regenerated.
+    webhook_test_enabled = webhook_enabled and plugin_skeleton.WEBHOOK_TEST_ID in controller_command_dispatch
+    if webhook_test_enabled:
+        new_command_override_names.discard(plugin_skeleton.WEBHOOK_TEST_METHOD)
+    webhook_verify_secret = server_entry_input.get("webhook_verify_secret", True) is not False
 
     plugin_py = _assemble_plugin_py(
         controller_class=controller_class,
@@ -187,6 +195,9 @@ async def regenerate_plugin_boilerplate(
         controller_command_dispatch=controller_command_dispatch,
         custom_param_docs=custom_param_docs,
         custom_typed_params=custom_typed_params,
+        webhook_test_enabled=webhook_test_enabled,
+        webhook_verify_secret=webhook_verify_secret,
+        webhook_name=project_name.strip(),
     )
     main_py = plugin_skeleton.render_main_py(
         controller_module,
