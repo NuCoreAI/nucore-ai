@@ -571,6 +571,16 @@ class UnifiedRuntime:
             False if there is nothing older than the latest turn to compact
             -- true otherwise.
         """
+        # This path never goes through handle_query, which owns the busy
+        # animation for ordinary turns -- without this the user sees nothing
+        # during the summarization LLM call.
+        await self._notify_busy_start()
+        try:
+            return await self._compact_session(user_id, tool_set, connection_context)
+        finally:
+            await self._notify_busy_end()
+
+    async def _compact_session(self, user_id: str, tool_set: str, connection_context: Any) -> bool:
         current_session_num = await self.session_store.resolve_current_session_id(
             user_id, tool_set, durable=True
         )

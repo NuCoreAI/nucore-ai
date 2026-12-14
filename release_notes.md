@@ -1,5 +1,9 @@
 # Release Notes
 
+## 4.6.1 - 2026-12-13
+
+- Fix `/compact-session` showing no activity. The oscillating "AI busy" icon was only switched on by ordinary turns, and `/compact-session` bypasses them, so the summarization call (several seconds, one LLM request) ran with nothing on screen until the final reply. `UnifiedRuntime.compact_session` now turns the animation on when it starts and always turns it off afterwards, including when compaction fails or there is nothing to compact. The other session commands are quick disk operations and are unchanged.
+
 ## 4.6.0 - 2026-12-09
 
 - Make the webhook portal the developer's choice instead of a guess from the store. 4.5.0 built `webhook_url()` on `dev.isy.io` when the host's store was `local` and on `my.isy.io` otherwise. `server_entry.webhook_host` is now required whenever `webhook_enabled` is true, and `generate_plugin_scaffold` refuses without it, with an error telling the model to ask the developer: `my.isy.io` (production), `dev.isy.io` (development), or `configurable`. The plugin-authoring prompt makes asking an explicit step and forbids inferring the answer. The generated plugin's 503 "remote connection" message now names the chosen portal.

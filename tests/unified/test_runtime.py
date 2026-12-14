@@ -701,6 +701,60 @@ async def test_compact_session_reports_false_when_there_isnt_enough_history():
     assert compacted is False
 
 
+@pytest.mark.asyncio
+async def test_compact_session_notifies_busy_start_then_end_around_the_compaction():
+    calls: list[bool] = []
+
+    async def fake_notify(enabled, message=None):
+        calls.append(enabled)
+
+    runtime = _runtime()
+    runtime.nucore_interface = SimpleNamespace(notify_ai_busy=fake_notify)
+    session_num = await runtime.session_store.resolve_current_session_id("a@example.com", "unified", durable=True)
+    history = await runtime.session_store.get_or_load("a@example.com", "unified", session_num, durable=True)
+    for i in range(6):
+        history.append(f"query {i}", f"response {i}")
+
+    assert await runtime.compact_session("a@example.com", "unified") is True
+
+    assert calls == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_compact_session_notifies_busy_end_when_there_is_nothing_to_compact():
+    calls: list[bool] = []
+
+    async def fake_notify(enabled, message=None):
+        calls.append(enabled)
+
+    runtime = _runtime()
+    runtime.nucore_interface = SimpleNamespace(notify_ai_busy=fake_notify)
+
+    assert await runtime.compact_session("a@example.com", "unified") is False
+
+    assert calls == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_compact_session_notifies_busy_end_exactly_once_even_on_exception(monkeypatch):
+    calls: list[bool] = []
+
+    async def fake_notify(enabled, message=None):
+        calls.append(enabled)
+
+    async def _boom(history, **kwargs):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(runtime_module, "maybe_compact_history", _boom)
+    runtime = _runtime()
+    runtime.nucore_interface = SimpleNamespace(notify_ai_busy=fake_notify)
+
+    with pytest.raises(ValueError):
+        await runtime.compact_session("a@example.com", "unified")
+
+    assert calls == [True, False]
+
+
 # --- default `unified` bundle's own native-web-search wiring (OpenAI's
 # web_search tool on /v1/responses, mirrors plugin_authoring's Claude-native
 # equivalent -- see runtime.py's UnifiedRuntime.__init__ and
