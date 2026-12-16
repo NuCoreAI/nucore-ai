@@ -272,3 +272,56 @@ def test_cli_scaffold_from_inputs_overlays_one_override_and_passes_the_evidence_
 def test_first_sentence_does_not_split_on_abbreviations():
     assert cli._first_sentence("Search the catalogue of ids (e.g. CLITEMP). More text.") == "Search the catalogue of ids (e.g. CLITEMP)"
     assert cli._first_sentence("x" * 300).endswith("...")
+
+
+# --- instruction text: .venv rules -------------------------------------------
+
+
+def test_instructions_tell_the_agent_to_stop_without_a_venv_and_to_install_nucore_ai_into_it():
+    text = agent_files.render_instructions("AcmePool")
+    assert "If `.venv/` does not exist" in text
+    assert "and stop" in text
+    assert "do not fall back to the system Python" in text
+    assert '.venv/bin/python3 -c "import unified.plugin_authoring.cli"' in text
+    assert ".venv/bin/python3 -m pip install --upgrade nucore-ai" in text
+
+
+# --- NuCore itself knows about the agent files (developer mode only) ---------
+
+
+def _developer_prompt() -> str:
+    return prompt_builder._AGENT_GUIDE_MARKER.sub("", agent_files._PROMPT_PATH.read_text(encoding="utf-8"))
+
+
+def test_developer_prompt_explains_the_agent_files_and_how_to_get_them():
+    prompt = _developer_prompt()
+    assert "Instructions for AI coding agents" in prompt
+    for name in agent_files.AGENT_INSTRUCTION_PATHS:
+        assert name in prompt, name
+    assert "regenerate_plugin_boilerplate(location)" in prompt
+    assert "agent_files_regenerated" in prompt
+    assert "agent_files_skipped" in prompt
+
+
+def test_new_prompt_text_stays_out_of_the_plugin_developer_guide():
+    guide = agent_files.build_agent_guide()
+    assert "Instructions for AI coding agents" not in guide
+    assert "agent_files_skipped" not in guide
+
+
+def test_customer_mode_prompt_knows_nothing_about_the_agent_files():
+    customer_prompts = list((agent_files._PROMPT_PATH.parent.parent.parent / "prompt").glob("*.md"))
+    assert customer_prompts, "customer prompt directory not found"
+    for path in customer_prompts:
+        text = path.read_text(encoding="utf-8")
+        assert "AGENTS.md" not in text, path
+        assert "agent_files_" not in text, path
+
+
+@pytest.mark.parametrize("tool", ["regenerate_plugin_boilerplate", "generate_plugin_scaffold"])
+def test_tool_descriptions_mention_the_agent_files(tool):
+    from unified.plugin_authoring import TOOLS_DIR
+
+    description = json.loads((TOOLS_DIR / f"tool_{tool}.json").read_text(encoding="utf-8"))["description"]
+    assert "AGENTS.md" in description
+    assert "agent_files_skipped" in description
