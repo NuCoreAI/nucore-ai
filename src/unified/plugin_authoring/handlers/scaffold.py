@@ -124,7 +124,7 @@ from typing import Any
 
 from nucore import NuCoreInterface
 
-from .. import developer_config, plugin_skeleton
+from .. import agent_files, developer_config, plugin_skeleton
 from ..evidence_ledger import EvidenceLedger, merge_sources, parse_sources_md, render_sources_md
 from ..file_change_notify import notify_files_changed
 from ..path_confinement import confine_path
@@ -1364,6 +1364,8 @@ async def generate_plugin_scaffold(
         candidate_files[plugin_dir / f"{node_name}.py"] = node_source
     for test_name, test_source in tests.items():
         candidate_files[plugin_dir / "tests" / test_name] = test_source
+    agent_writable, agent_skipped = agent_files.files_to_write(plugin_dir, entry.get("name") or location)
+    candidate_files.update(agent_writable)
     if devd_file:
         devd_filename, devd_content = devd_file
         try:
@@ -1424,6 +1426,8 @@ async def generate_plugin_scaffold(
         + [_CONTEXT_FILENAME, _SOURCES_FILENAME]
         + extra_dirs,
     }
+    if agent_skipped:
+        result["agent_files_skipped"] = agent_skipped
     if install_chmod_error is not None:
         result["install_chmod_error"] = install_chmod_error
     if permissions_refresh_error is not None:

@@ -25,6 +25,11 @@ inputs depend on the version number at all, so a pure version bump that
 hasn't also coincided with a template change leaves all three untouched on
 disk (and un-notified -- see ``notify_files_changed`` below).
 
+It also keeps the agent-instruction files (``agent_files.py``: AGENTS.md,
+CLAUDE.md, ...) and the developer guide current. They are reported apart
+from the four files above, under ``agent_files_regenerated``, and a file the
+developer took ownership of is left alone (``agent_files_skipped``).
+
 An optional ``version`` argument, when given and different from what's
 already stored, additionally updates ``generation_inputs.json``'s own
 ``version`` field and appends a ``context.md`` entry -- the only two files
@@ -50,7 +55,7 @@ from typing import Any
 
 from nucore import NuCoreInterface
 
-from .. import plugin_skeleton
+from .. import agent_files, plugin_skeleton
 from ..file_change_notify import notify_files_changed
 from ..path_confinement import confine_path
 from ..permissions_refresh import refresh_permissions_after_write
@@ -277,12 +282,21 @@ async def regenerate_plugin_boilerplate(
             fh.write(_context_entry(iteration_note=note))
         regenerated.append(_CONTEXT_FILENAME)
 
+    agent_writable, agent_skipped = agent_files.files_to_write(plugin_dir, project_name.strip())
+    agent_regenerated: list[str] = []
+    for file_path, rendered in agent_writable.items():
+        if file_path.is_file() and file_path.read_text(encoding="utf-8") == rendered:
+            continue
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        file_path.write_text(rendered, encoding="utf-8")
+        agent_regenerated.append(file_path.relative_to(plugin_dir).as_posix())
+
     permissions_refresh_error = None
     files_changed_notify_error = None
-    if regenerated:
+    if regenerated or agent_regenerated:
         permissions_refresh_error = await refresh_permissions_after_write(nucore_interface)
         files_changed_notify_error = await notify_files_changed(
-            nucore_interface, [str(plugin_dir / filename) for filename in regenerated]
+            nucore_interface, [str(plugin_dir / filename) for filename in regenerated + agent_regenerated]
         )
 
     result = {
@@ -290,6 +304,10 @@ async def regenerate_plugin_boilerplate(
         "regenerated": regenerated,
         "unchanged": unchanged,
     }
+    if agent_regenerated:
+        result["agent_files_regenerated"] = agent_regenerated
+    if agent_skipped:
+        result["agent_files_skipped"] = agent_skipped
     if permissions_refresh_error is not None:
         result["permissions_refresh_error"] = permissions_refresh_error
     if files_changed_notify_error is not None:

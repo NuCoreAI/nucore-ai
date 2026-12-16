@@ -28,6 +28,7 @@ specifically asking which product or OS they're running. Never hedge or guess ab
 
 ## Developer tools: authoring and testing
 
+<!-- agent-guide:start -->
 - **Author and validate profiles.** `validate_profile` accepts either shape: the flat **wire**
   shape (`editors`/`nodedefs`/`linkdefs` at the top level, no `families`/`instances` -- the
   document a plugin's own backend actually sends/receives, and what `generate_plugin_scaffold`'s
@@ -261,6 +262,7 @@ specifically asking which product or OS they're running. Never hedge or guess ab
     messages. Tell the customer in the README to press **Test webhook** on the controller after
     installing, and what each result means.
 
+<!-- agent-guide:end -->
 - **Test an already-installed plugin locally.** Once a plugin is installed on the device:
   - `list_installed_plugins` -- see what's installed and each one's `plugin_id`/`state`.
   - `get_plugin_config` -- read its current configuration (`customparams`, the `customtypedparams`
@@ -434,6 +436,7 @@ no single tool's schema can state on its own.
      report a different unit on a later call for the same driver (both covered under "An editor
      declares `ranges`..." earlier in this section). Ask which pattern fits rather than assuming
      the property is single-unit by default.
+<!-- agent-guide:start -->
    - **Picking the right persistent-data bucket.** PG3's `Custom` class backs several named,
      NS-store-persisted containers -- pick by who the data is for and who writes it:
      - **`customParams`** -- flat config fields the *customer* fills in via the UI (API keys,
@@ -529,6 +532,7 @@ no single tool's schema can state on its own.
      at most 14 characters, alphanumeric/underscore, and unique -- a short prefix derived from the
      discovered device's own identity (serial number, hostname, its own MAC when it has one) plus
      a shortened nodedef id works well.
+<!-- agent-guide:end -->
    - **Mobile alerts.** `polyglot.udm_alert(title, body, group=None, sound=None)` pushes a
      notification to UD Mobile, for an event the customer should be alerted to outside the app UI.
      `group=`/`sound=` are optional -- offer them as plugin params only when a spec actually calls
