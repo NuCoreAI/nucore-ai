@@ -10,7 +10,10 @@ already-reviewed precedent -- ``setup_github_repo``'s
 ``_REQUIRED_GITIGNORE_LINES`` (``.venv/``, ``__pycache__/``, ``*.pyc``,
 ``persist/``, ``files/``, ``.iox_env``) is exactly "what must never be
 shared from a generated plugin's directory," written for git but equally
-applicable here. An allowlist would silently drop any file a developer
+applicable here. The IDE-agent instruction files (``AGENTS.md``, ``CLAUDE.md``,
+``GEMINI.md``, ``.github/``, ``.cursor/`` and ``docs/nucore_agent_guide.md``) are
+excluded too: they help a developer's editor, not the plugin on a customer's
+system. An allowlist would silently drop any file a developer
 hand-added to the plugin directory that scaffold didn't generate,
 producing a broken published plugin missing a real dependency.
 
@@ -50,6 +53,7 @@ from typing import Any
 
 from nucore import NuCoreInterface
 
+from .. import agent_files
 from ..file_change_notify import notify_files_changed
 from ..path_confinement import confine_path
 from ..permissions_refresh import refresh_permissions_after_write
@@ -107,6 +111,13 @@ _EXCLUDED_FILE_GLOBS = (
     "*.pfx",
     "*.env",
 )
+
+# The IDE-agent instruction files (agent_files.py) are development aids, never plugin
+# runtime, so they stay out of the store archive. The whole .github/.cursor folders go
+# like .git/.vscode; docs/ is not excluded because a developer may keep their own docs
+# there -- only the generated guide file is.
+_EXCLUDED_DIRNAMES |= {Path(p).parts[0] for p in agent_files.AGENT_INSTRUCTION_PATHS if "/" in p}
+_EXCLUDED_FILENAMES |= {Path(p).name for p in (*agent_files.AGENT_INSTRUCTION_PATHS, agent_files.GUIDE_PATH)}
 
 
 def _should_skip_file(name: str) -> bool:

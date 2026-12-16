@@ -12,6 +12,7 @@ import tarfile
 
 import pytest
 
+from unified.plugin_authoring import agent_files
 from unified.plugin_authoring.handlers.package import package_generated_plugin
 
 
@@ -234,3 +235,25 @@ async def test_permissions_refresh_and_notify_errors_are_non_fatal(tmp_path):
     assert result["permissions_refresh_error"] == "permissions boom"
     assert result["files_changed_notify_error"] == "notify boom"
     assert (tmp_path / "acme_pool" / "dist" / "Acme-Pool-1.2.3.tar.gz").is_file()
+
+
+@pytest.mark.asyncio
+async def test_ide_agent_instruction_files_are_not_shipped_in_the_archive(tmp_path):
+    _write_full_plugin_dir(tmp_path)
+    plugin_dir = tmp_path / "acme_pool"
+    for rel, content in agent_files.render_agent_files("Acme Pool").items():
+        target = plugin_dir / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    (plugin_dir / "docs" / "usage.md").write_text("my own docs\n", encoding="utf-8")
+
+    result = await package_generated_plugin(
+        FakeBackend(), {"location": "acme_pool"}, plugin_output_root=str(tmp_path), secret_values=[]
+    )
+
+    with tarfile.open(result["archive_path"]) as tar:
+        names = set(tar.getnames())
+    for rel in (*agent_files.AGENT_INSTRUCTION_PATHS, agent_files.GUIDE_PATH):
+        assert rel not in names and rel.rsplit("/", 1)[-1] not in names, rel
+    assert not any(n.startswith((".github", ".cursor")) for n in names)
+    assert "docs/usage.md" in names, "a developer's own docs must still ship"
