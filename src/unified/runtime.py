@@ -226,6 +226,9 @@ class DispatchBundle(NamedTuple):
     dispatch: ToolDispatch
     extra_tools: list[dict[str, Any]] | None = None
     on_raw_response: Callable[[Any], Any] | None = None
+    # Called each time the turn's system prompt is built; its text goes at the
+    # end of the volatile block (see _append_prompt_section).
+    turn_prompt_section: Callable[[], str] | None = None
 
 
 class ToolSetBundle(NamedTuple):
@@ -466,7 +469,8 @@ class UnifiedRuntime:
         if not self._forks_summaries(tool_set_name):
             return None, None, None
         system_prompt = _append_prompt_section(
-            await self._tool_sets[tool_set_name].system_prompt_builder(self.nucore_interface), attachment_section
+            await self._tool_sets[tool_set_name].system_prompt_builder(self.nucore_interface),
+            self._volatile_section(tool_set_name, connection_context, attachment_section),
         )
         loop = await self._build_loop(tool_set_name, connection_context, query)
         llm_config = self._resolve_llm_config(tool_set_name)
@@ -533,8 +537,12 @@ class UnifiedRuntime:
                 self._ensure_switch_state()
                 prompt = _append_prompt_section(
                     await self._tool_sets[tool_set].system_prompt_builder(self.nucore_interface),
-                    await self.session_store.attachment_prompt_section(
-                        user_id, tool_set, current_session_num, caps_from_llm_config(llm_config)
+                    self._volatile_section(
+                        tool_set,
+                        connection_context,
+                        await self.session_store.attachment_prompt_section(
+                            user_id, tool_set, current_session_num, caps_from_llm_config(llm_config)
+                        ),
                     ),
                 )
                 sections = [prompt] if isinstance(prompt, str) else list(prompt)
@@ -642,6 +650,13 @@ class UnifiedRuntime:
                 connection_context
             )
         return self._dispatch_cache[tool_set_name]
+
+    def _volatile_section(self, tool_set_name: str, connection_context: Any, attachment_section: str = "") -> str:
+        """*attachment_section* plus whatever this tool set's dispatch bundle
+        wants said about this connection's state this turn."""
+        provider = self._dispatch_bundle_for(tool_set_name, connection_context).turn_prompt_section
+        extra = provider() if provider is not None else ""
+        return "\n\n".join(part for part in (attachment_section, extra) if part)
 
     def reset_stream_handler(self) -> None:
         """Reset the attached stream handler's chunk counter before a new
@@ -848,7 +863,7 @@ class UnifiedRuntime:
                     else:
                         system_prompt = _append_prompt_section(
                             await self._tool_sets[current_tool_set].system_prompt_builder(self.nucore_interface),
-                            attachment_section,
+                            self._volatile_section(current_tool_set, connection_context, attachment_section),
                         )
                         loop = await self._build_loop(current_tool_set, connection_context, query)
                     llm_config = self._resolve_llm_config(current_tool_set)

@@ -300,6 +300,25 @@ async def test_system_prompt_builder_override_is_used_instead_of_default():
     assert _FakeLoop.captured_system_prompt == ["dev-tools-section"]
 
 
+@pytest.mark.asyncio
+async def test_dispatch_bundle_turn_prompt_section_goes_at_the_end_of_the_volatile_block():
+    runtime = _runtime(
+        tool_sets={
+            "unified": ToolSetBundle(
+                tool_spec_paths=None,
+                dispatch_factory=lambda _ctx: DispatchBundle(
+                    dispatch=runtime_module.execute_tool, turn_prompt_section=lambda: "STATE-NOTE"
+                ),
+                system_prompt_builder=_fake_build_system_prompt_sections,
+            )
+        }
+    )
+    await runtime.handle_query("hi")
+    prompt = _FakeLoop.captured_system_prompt
+    assert prompt[-1].endswith("STATE-NOTE")
+    assert all("STATE-NOTE" not in block for block in prompt[:-1])
+
+
 class _RecordingLoop:
     """Records each run() call's history_messages -- used only by the
     concurrency test below, which needs a fake that can tell two overlapping

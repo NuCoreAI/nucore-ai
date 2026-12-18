@@ -11,7 +11,7 @@ import json
 import pytest
 
 from unified.plugin_authoring import developer_config
-from unified.plugin_authoring.evidence_ledger import EvidenceLedger
+from unified.plugin_authoring.evidence_ledger import EvidenceLedger, render_sources_md
 from unified.plugin_authoring.handlers import scaffold
 from unified.plugin_authoring.handlers.scaffold import generate_plugin_scaffold
 from unified.plugin_authoring.secret_guard import OAUTH_PLACEHOLDER
@@ -134,6 +134,33 @@ async def test_refuses_without_evidence(tmp_path):
     result = await _generate(tmp_path, _base_args(), ledger=EvidenceLedger())
     assert "error" in result
     assert not (tmp_path / "acme_pool").exists()
+
+
+@pytest.mark.asyncio
+async def test_update_of_existing_plugin_needs_no_new_evidence(tmp_path):
+    await _generate(tmp_path, _base_args())
+
+    result = await _generate(
+        tmp_path, _base_args(iteration_note="Second pass.", confirm_overwrite=True), ledger=EvidenceLedger()
+    )
+
+    assert "error" not in result
+    sources = (tmp_path / "acme_pool" / "sources.md").read_text()
+    assert "example/repo" in sources
+    context = (tmp_path / "acme_pool" / "context.md").read_text()
+    assert "Sources consulted" not in context.split("## ")[-1]
+
+
+@pytest.mark.asyncio
+async def test_empty_sources_md_does_not_count_as_evidence(tmp_path):
+    plugin_dir = tmp_path / "acme_pool"
+    plugin_dir.mkdir()
+    (plugin_dir / "sources.md").write_text(render_sources_md([]))
+
+    result = await _generate(tmp_path, _base_args(), ledger=EvidenceLedger())
+
+    assert "error" in result
+    assert not (plugin_dir / "plugin.py").exists()
 
 
 # --- guard 3: profile validation (wire -> catalog bridge) ---

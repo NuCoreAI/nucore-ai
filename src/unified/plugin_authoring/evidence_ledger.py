@@ -93,6 +93,24 @@ class EvidenceLedger:
         anything -- an empty ledger means refuse and create no files."""
         return bool(self.sources)
 
+    def prompt_section(self) -> str:
+        """The per-turn note on this connection's evidence state. The ledger
+        starts empty after every restart while the saved conversation still
+        shows earlier research, so the model can't tell from history whether
+        generate_plugin_scaffold's evidence check would pass."""
+        if self.has_evidence():
+            return (
+                f"EVIDENCE THIS CONNECTION: {len(self.sources)} source(s) gathered -- "
+                "generate_plugin_scaffold's evidence check is satisfied."
+            )
+        return (
+            "EVIDENCE THIS CONNECTION: none gathered yet. generate_plugin_scaffold refuses until "
+            "a discovery tool finds something on this connection -- research from earlier turns "
+            "or sessions in the conversation history does not count (this record starts empty "
+            "after every restart). Updating a plugin whose sources.md already lists sources is "
+            "exempt. Otherwise make a discovery call before drafting the scaffold arguments."
+        )
+
 
 _SOURCES_MD_HEADER = (
     "# Sources\n\n"

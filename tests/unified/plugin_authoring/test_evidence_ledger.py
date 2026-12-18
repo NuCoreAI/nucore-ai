@@ -141,3 +141,17 @@ def test_parse_sources_md_skips_header_and_separator_rows():
 def test_parse_sources_md_tolerates_empty_or_malformed_input():
     assert parse_sources_md("") == []
     assert parse_sources_md("just some prose, no table here\n") == []
+
+
+def test_prompt_section_says_nothing_gathered_on_a_fresh_ledger():
+    text = EvidenceLedger().prompt_section()
+    assert "none gathered yet" in text
+    assert "does not count" in text
+
+
+def test_prompt_section_says_satisfied_once_a_source_is_recorded():
+    ledger = EvidenceLedger()
+    ledger.record_source(tier="store", title="x")
+    text = ledger.prompt_section()
+    assert "1 source(s) gathered" in text
+    assert "none gathered" not in text

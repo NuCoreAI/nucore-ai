@@ -1175,7 +1175,7 @@ def _build_plugin_authoring_tool_set(
             plugin_authoring.dispatch.execute_tool, nucore_interface=nucore_interface, tool_handlers=tool_handlers
         )
         if not native_claude_search:
-            return DispatchBundle(dispatch=dispatch)
+            return DispatchBundle(dispatch=dispatch, turn_prompt_section=ledger.prompt_section)
         extra_tools = [
             {
                 "type": "web_search_20250305",
@@ -1186,7 +1186,12 @@ def _build_plugin_authoring_tool_set(
         on_raw_response = functools.partial(
             _record_native_search_evidence, ledger=ledger, secret_values=secret_values or []
         )
-        return DispatchBundle(dispatch=dispatch, extra_tools=extra_tools, on_raw_response=on_raw_response)
+        return DispatchBundle(
+            dispatch=dispatch,
+            extra_tools=extra_tools,
+            on_raw_response=on_raw_response,
+            turn_prompt_section=ledger.prompt_section,
+        )
 
     return ToolSetBundle(
         tool_spec_paths=tool_spec_paths,

@@ -319,7 +319,8 @@ no single tool's schema can state on its own.
 
 4. **Generate only once you have real evidence.** `generate_plugin_scaffold` refuses outright and
    writes nothing if nothing was found this session -- call at least one discovery tool first and
-   get something useful back. Never put a real secret/credential in a search query, a fetched
+   get something useful back. (Updating a plugin this tool already generated is the exception:
+   its own `sources.md` counts, so no new lookup is needed after a restart.) Never put a real secret/credential in a search query, a fetched
    URL, or generated code: `generate_plugin_scaffold` itself refuses if one appears literally
    anywhere in what you pass it, and any OAuth `client_id`/`client_secret` must always be the
    fixed placeholder at this step -- the real values are set afterward via

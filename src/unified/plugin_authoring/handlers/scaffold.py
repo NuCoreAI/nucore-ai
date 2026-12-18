@@ -32,7 +32,9 @@ one failing writes nothing:
    any is known at all), refuses rather than attributing a generated
    plugin to the wrong developer.
 3. ``ledger.has_evidence()`` -- an empty ledger (nothing looked up this
-   session) means refuse outright, no files written.
+   session) means refuse outright, no files written -- unless the plugin's
+   own ``sources.md`` already holds sources from an earlier generation
+   (an update of an existing plugin).
 4. ``profile`` must pass the exact same check
    ``profile_authoring.validate_profile`` runs -- reused directly rather
    than re-derived, so the two tools can never disagree on what's valid.
@@ -972,8 +974,12 @@ async def generate_plugin_scaffold(
                      "plugin_output_root -- refusing to attribute a generated plugin to the wrong developer"
         }
 
-    # Guard 3
-    if not ledger.has_evidence():
+    # Guard 3. Evidence already on record in this plugin's own sources.md
+    # counts: the ledger is per connection (a restart empties it) while the
+    # conversation history persists, so a model updating an existing plugin
+    # after a restart reasonably believes research was done, and would
+    # otherwise burn a full payload on a refusal.
+    if not ledger.has_evidence() and not existing_sources:
         # Never names "search_web" specifically -- it's only a real, callable
         # tool some sessions (Brave/Tavily fallback configured); other
         # sessions get Claude's own native web search instead (no tool call
