@@ -23,6 +23,13 @@ async def test_build_system_prompt_sections_mentions_list_chat_commands():
 
 
 @pytest.mark.asyncio
+async def test_build_system_prompt_sections_documents_property_hide():
+    sections = await build_system_prompt_sections(object())
+
+    assert '`"hide": true`' in sections[0]
+
+
+@pytest.mark.asyncio
 async def test_build_system_prompt_sections_includes_identity_text():
     # No get_full_system_config on this stub, so the identity text falls
     # back to its "unknown" wording rather than raising. It shares the

@@ -160,6 +160,20 @@ def test_dynamic_profile_update_accepts_plugin_model_worked_example(store):
     assert list(validator.iter_errors(DYNAMIC_PROFILE_UPDATE_EXAMPLE)) == []
 
 
+def test_dynamic_profile_update_accepts_hidden_property_and_rejects_non_boolean_hide(store):
+    validator = _validator_for(store, "dynamic_profile_update.schema.json")
+
+    def payload(hide):
+        doc = json.loads(json.dumps(DYNAMIC_PROFILE_UPDATE_EXAMPLE))
+        doc["nodedefs"][0]["properties"].append(
+            {"id": "ERR", "editor": "online", "name": "Responding", "hide": hide}
+        )
+        return doc
+
+    assert list(validator.iter_errors(payload(True))) == []
+    assert list(validator.iter_errors(payload("true"))) != []
+
+
 def test_dynamic_profile_update_accepts_partial_update_payload(store):
     """updateJsonProfile()'s own delete example from plugin_model.md §2 -- a
     partial payload with only `delete` and empty add/replace arrays."""

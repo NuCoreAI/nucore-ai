@@ -48,6 +48,9 @@ wrapping existed, a wire-shaped profile with real defects validated as
   ``design/developers/domain_and_plugin_models.md``'s structure table) lists ``name`` with no
   '(Optional)' marker -- same required status as ``id``/``editor`` -- so without this a nameless
   property would only ever be caught once a customer actually tries to register it on a real hub.
+- every NodeDef property's optional ``hide`` is a real JSON boolean
+  (``_check_property_hide_is_boolean``) -- ``nucore.profile`` stores whatever it reads, but a
+  string like ``"true"`` (the way a cmd's ``native`` is written) is not a boolean on the real hub.
 - every NodeDef's own ``id`` against the real hub's format constraint
   (``_check_nodedef_id_format``) -- alphanumeric/underscore only, max 31
   chars; same permissive-locally/strict-on-the-real-hub gap as property
@@ -315,6 +318,35 @@ def _check_property_has_name(raw_profile: dict[str, Any]) -> list[str]:
                         errors.append(
                             f"nodedef '{nodedef_id}': property '{property_id}' is missing a 'name' "
                             "-- every property must have both an id and a name"
+                        )
+    return errors
+
+
+def _check_property_hide_is_boolean(raw_profile: dict[str, Any]) -> list[str]:
+    """Flags any NodeDef property whose optional ``hide`` is present but not a
+    JSON boolean. ``nucore.profile`` stores whatever it reads
+    (``pdict.get("hide")``), and a cmd's ``native`` is a ``"true"``/``"false"``
+    string, so a model can easily copy that style onto ``hide``.
+    """
+    errors: list[str] = []
+    for family in raw_profile.get("families") or []:
+        if not isinstance(family, dict):
+            continue
+        for instance in family.get("instances") or []:
+            if not isinstance(instance, dict):
+                continue
+            for nodedef in instance.get("nodedefs") or []:
+                if not isinstance(nodedef, dict):
+                    continue
+                nodedef_id = nodedef.get("id") or "?"
+                for prop in nodedef.get("properties") or []:
+                    if not isinstance(prop, dict) or "hide" not in prop:
+                        continue
+                    if not isinstance(prop["hide"], bool):
+                        errors.append(
+                            f"nodedef '{nodedef_id}': property '{prop.get('id') or '?'}' has "
+                            f"'hide': {prop['hide']!r} -- 'hide' must be a JSON boolean "
+                            "(true/false), not a string or number"
                         )
     return errors
 
@@ -746,6 +778,7 @@ async def validate_profile(nucore_interface: NuCoreInterface, args: dict[str, An
         + _check_uom_consistency(catalog_profile)
         + _check_property_id_format(catalog_profile)
         + _check_property_has_name(catalog_profile)
+        + _check_property_hide_is_boolean(catalog_profile)
         + _check_nodedef_id_format(catalog_profile)
         + _check_no_duplicate_nodedef_ids(catalog_profile)
         + _check_links_object_present(catalog_profile)

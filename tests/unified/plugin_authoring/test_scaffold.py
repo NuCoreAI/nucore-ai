@@ -186,6 +186,33 @@ async def test_accepts_well_formed_wire_profile(tmp_path):
     assert "files_changed_notify_error" not in result
 
 
+def _wire_profile_with_hidden_err(hide):
+    profile = json.loads(json.dumps(WIRE_PROFILE))
+    profile["nodedefs"][0]["properties"].append(
+        {"id": "ERR", "name": "Responding", "editor": "ED_ONOFF", "hide": hide}
+    )
+    return profile
+
+
+@pytest.mark.asyncio
+async def test_hidden_property_is_kept_in_the_written_profile(tmp_path):
+    result = await _generate(tmp_path, _base_args(profile=_wire_profile_with_hidden_err(True)))
+    assert "error" not in result
+    written = json.loads((tmp_path / "acme_pool" / "profile.json").read_text())
+    switch = next(nd for nd in written["nodedefs"] if nd["id"] == "switch")
+    err = next(p for p in switch["properties"] if p["id"] == "ERR")
+    assert err["hide"] is True
+    assert "hide" not in next(p for p in switch["properties"] if p["id"] == "ST")
+
+
+@pytest.mark.asyncio
+async def test_rejects_string_valued_property_hide(tmp_path):
+    result = await _generate(tmp_path, _base_args(profile=_wire_profile_with_hidden_err("true")))
+    assert "error" in result
+    assert "'hide'" in json.dumps(result)
+    assert not (tmp_path / "acme_pool" / "profile.json").exists()
+
+
 @pytest.mark.asyncio
 async def test_rejects_wire_profile_with_duplicate_case_editor_ids(tmp_path):
     # validate_profile's wire-shape wrapping (profile_authoring.wrap_wire_profile_as_catalog,

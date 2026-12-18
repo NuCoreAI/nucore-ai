@@ -453,6 +453,57 @@ async def test_validate_profile_rejects_property_with_blank_name():
     assert any("missing a 'name'" in e for e in result["errors"])
 
 
+# --- property hide cross-check (_check_property_hide_is_boolean): `hide` is
+# optional, but when present it must be a real JSON boolean (not the
+# "true"/"false" string a cmd's `native` uses) ---
+
+
+def _profile_with_hide(hide):
+    return {
+        "families": [{
+            "id": "fam1",
+            "instances": [{
+                "id": "inst1",
+                "name": "Test Instance",
+                "editors": [{"id": "ED_X", "ranges": [{"min": 0, "max": 100, "uom": "1"}]}],
+                "nodedefs": [{
+                    "id": "ND_X",
+                    "name": "Test Node",
+                    "properties": [
+                        {"id": "ST", "name": "Status", "editor": "ED_X"},
+                        {"id": "ERR", "name": "Responding", "editor": "ED_X", "hide": hide},
+                    ],
+                    "cmds": {},
+                    "links": {"ctl": [], "rsp": []},
+                }],
+            }],
+        }]
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hide", [True, False])
+async def test_validate_profile_accepts_boolean_property_hide(hide):
+    result = await validate_profile(None, {"profile": _profile_with_hide(hide)})
+    assert result == {"valid": True, "errors": []}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hide", ["true", "false", 1, 0, None])
+async def test_validate_profile_rejects_non_boolean_property_hide(hide):
+    result = await validate_profile(None, {"profile": _profile_with_hide(hide)})
+    assert result["valid"] is False
+    assert any("ND_X" in e and "ERR" in e and "'hide'" in e and "boolean" in e for e in result["errors"])
+
+
+@pytest.mark.asyncio
+async def test_validate_profile_wire_shape_accepts_hidden_property():
+    wire = _profile_with_hide(True)["families"][0]["instances"][0]
+    profile = {"editors": wire["editors"], "nodedefs": wire["nodedefs"], "linkdefs": []}
+    result = await validate_profile(None, {"profile": profile})
+    assert result["valid"] is True, result["errors"]
+
+
 # --- nodedef id format cross-check (_check_nodedef_id_format): a nodedef id
 # that isn't alphanumeric/underscore, or exceeds 31 characters, must fail
 # validation mechanically -- this is what actually catches an over-length or

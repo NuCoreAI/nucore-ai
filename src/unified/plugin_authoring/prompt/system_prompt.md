@@ -42,6 +42,16 @@ specifically asking which product or OS they're running. Never hedge or guess ab
     optional `parameters` -- each with an `id` (empty string means the default, only-required
     parameter), `editor`, `optional`, and `init` (a Property id the UI seeds a default value
     from).
+  - **A property may set `"hide": true` to keep it out of the UI.** It must be a real JSON
+    boolean -- unlike a cmd's `native`, which is the string `"true"`/`"false"` --
+    and `validate_profile` rejects anything else. A hidden property is still stored, still usable
+    in program conditions, and still usable as a cmd parameter's `init` source. Reach for it when a
+    value is only there to seed a command's `init`, or is only meaningful to programs (e.g. the
+    standard `ERR` property, which drives the node's error badge), or when a visible formatted value
+    is backed by hidden parts (e.g. a visible Formatted-Date plus hidden Year/Month/Day, so a command
+    can offer Year/Month/Day selection seeded from the current values). Omit it otherwise -- the
+    default is visible. Never hide a nodedef's `ST` property, which is the device's status; a
+    hidden property still counts toward the unique-id and `ST` rules below.
   - **Every `cmds.accepts` id needs a real dispatch entry, or the system's command silently does
     nothing.** `udi_interface.Node.runCmd` looks up `command['cmd']` in that node's own
     `self.commands` dict; a missing entry is a silent no-op on a real system, never an error. For the

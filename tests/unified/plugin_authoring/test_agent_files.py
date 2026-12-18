@@ -112,6 +112,12 @@ def test_guide_is_extracted_from_the_prompt_without_chat_only_content():
     assert not any(line.startswith("   - ") for line in guide.splitlines()), "persistence block not dedented"
 
 
+def test_guide_documents_property_hide():
+    guide = agent_files.build_agent_guide()
+    assert '`"hide": true`' in guide
+    assert "Never hide a nodedef's `ST` property" in guide
+
+
 def test_chat_prompt_is_unchanged_by_the_guide_markers():
     template = (agent_files._PROMPT_PATH).read_text(encoding="utf-8")
     assert "agent-guide:start" in template
