@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import http.server
 import json
+import socketserver
+import tempfile
 import threading
 
 import pytest
@@ -75,9 +77,8 @@ async def test_verify_bearer_token_200_is_true():
     _RecordingHandler.response_body = b"<DT></DT>"
     server = _start_server()
     wrapper = _bare_wrapper()
-    wrapper.base_url = f"http://127.0.0.1:{server.server_port}"
     try:
-        result = await wrapper.verify_bearer_token("abc123")
+        result = await wrapper.verify_bearer_token("abc123", f"http://127.0.0.1:{server.server_port}")
         assert result is True
         assert _RecordingHandler.last_method == "GET"
         assert _RecordingHandler.last_path == "/rest/time"
@@ -92,9 +93,8 @@ async def test_verify_bearer_token_401_is_false():
     _RecordingHandler.response_body = b""
     server = _start_server()
     wrapper = _bare_wrapper()
-    wrapper.base_url = f"http://127.0.0.1:{server.server_port}"
     try:
-        result = await wrapper.verify_bearer_token("bad-token")
+        result = await wrapper.verify_bearer_token("bad-token", f"http://127.0.0.1:{server.server_port}")
         assert result is False
     finally:
         await _teardown(server, wrapper)
@@ -103,9 +103,46 @@ async def test_verify_bearer_token_401_is_false():
 @pytest.mark.asyncio
 async def test_verify_bearer_token_unreachable_is_none():
     wrapper = _bare_wrapper()
-    wrapper.base_url = "http://127.0.0.1:1"  # nothing listens here
-    result = await wrapper.verify_bearer_token("abc123")
+    result = await wrapper.verify_bearer_token("abc123", "http://127.0.0.1:1")  # nothing listens here
     assert result is None
+
+
+class _TrustingRelayHandler(http.server.BaseHTTPRequestHandler):
+    """The hub's internal Unix socket: 200 for anything, credentials ignored."""
+
+    requests = 0
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        type(self).requests += 1
+        self.send_response(200)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+
+@pytest.mark.asyncio
+async def test_verify_bearer_token_never_asks_the_relay_socket():
+    _RecordingHandler.response_status = 401
+    _RecordingHandler.response_body = b""
+    _TrustingRelayHandler.requests = 0
+    server = _start_server()
+    # A short directory: Unix socket paths are limited to about 100 characters.
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        relay = socketserver.ThreadingUnixStreamServer(f"{directory}/relay", _TrustingRelayHandler)
+        threading.Thread(target=relay.serve_forever, daemon=True).start()
+        wrapper = _bare_wrapper()
+        wrapper.unix_socket = f"{directory}/relay"
+        wrapper.base_url = "http://localhost"
+        try:
+            result = await wrapper.verify_bearer_token("wrong", f"http://127.0.0.1:{server.server_port}")
+            assert result is False
+            assert _TrustingRelayHandler.requests == 0
+        finally:
+            relay.shutdown()
+            relay.server_close()
+            await _teardown(server, wrapper)
 
 
 @pytest.mark.asyncio

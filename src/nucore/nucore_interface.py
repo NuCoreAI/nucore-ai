@@ -485,7 +485,7 @@ class NuCoreInterface(ABC):
     # design/iox_apis/authentication.md for the full hub-side API this
     # wraps)
     # ------------------------------------------------------------------
-    async def verify_bearer_token(self, access_token: str) -> bool | None:
+    async def verify_bearer_token(self, access_token: str, base_url: str) -> bool | None:
         """
         Confirm an access-token JWT is currently valid, by replaying it as
         a Bearer credential against a cheap, side-effect-free authenticated
@@ -494,6 +494,9 @@ class NuCoreInterface(ABC):
         JWT signature verification is attempted; the hub is the source of
         truth.
 
+        :param base_url: An address where the hub actually enforces
+            authentication (eisy-ui over HTTP/HTTPS). Never the internal
+            Unix socket, which accepts any credential.
         :return: ``True`` if the hub returned ``200`` (token accepted).
             ``False`` if the hub returned any other clean HTTP response
             (token rejected). ``None`` if the hub could not be reached at

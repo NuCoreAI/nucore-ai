@@ -315,11 +315,12 @@ actually use.
 1. **nucore-ai: four new `NuCoreInterface`/`IoXWrapper` methods** (`src/nucore/nucore_interface.py`,
    `src/iox/iox_wrapper.py`), one more than the modularity contract above literally anticipated,
    flagged here for that reason:
-   - `verify_bearer_token(access_token)`: replays the token as `Authorization: Bearer` against
-     `GET /rest/time` (unaffected by the relay restriction below -- `/rest` routes accept traffic
-     over the same PG3-relay Unix socket `IoXWrapper`'s other methods already use). Returns
-     `True`/`False`/`None` (hub-confirmed / hub-rejected / hub-unreachable -- callers must not
-     conflate the last two).
+   - `verify_bearer_token(access_token, base_url)`: replays the token as `Authorization: Bearer`
+     against `GET /rest/time` at *base_url*, on a fresh client. Returns `True`/`False`/`None`
+     (hub-confirmed / hub-rejected / hub-unreachable -- callers must not conflate the last two).
+     **It must never go over the PG3-relay Unix socket**: the hub skips authentication for
+     requests arriving there, so every token gets a 200. *base_url* must be eisy-ui: IoX's own
+     ports (8080/8443) reject the access tokens eisy-ui issues.
    - `login_with_credentials(username, password, base_url)`, `refresh_access_token(refresh_token,
      base_url)`, `logout(refresh_token, base_url, access_token=None)`: thin wrappers around
      `/api/login` (Mode 1, `{"username", "password"}` -- cloud login against the portal API;

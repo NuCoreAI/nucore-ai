@@ -1887,26 +1887,23 @@ class IoXWrapper(NuCoreInterface):
     # Hub login/JWT auth (design/mcp-server.md Phase 2; see
     # design/iox_apis/authentication.md for the full hub-side API)
     # ------------------------------------------------------------------
-    async def verify_bearer_token(self, access_token: str) -> bool | None:
+    async def verify_bearer_token(self, access_token: str, base_url: str) -> bool | None:
         """
-        Replay *access_token* as a Bearer credential against GET /rest/time
-        -- unaffected by /api/login's "local access only" restriction
-        (/rest routes accept traffic over the same relay self.get() already
-        uses), so this reuses the existing shared client via self.get()'s
-        own machinery rather than building a one-off direct connection.
-        self.get() hardcodes Basic Auth (auth=(self.username, self.password))
-        though, the wrong credential here, so this builds its own request
-        via self._get_client() directly instead of calling self.get().
+        See NuCoreInterface.verify_bearer_token.
+
+        Never use self.base_url or self._get_client() here: over the PG3
+        relay Unix socket the hub skips authentication, so any token gets
+        a 200.
 
         API:
         GET /rest/time
         Authorization: Bearer <access_token>
         """
         try:
-            client = await self._get_client()
-            response = await client.get(
-                f"{self.base_url}/rest/time", headers={"Authorization": f"Bearer {access_token}"}
-            )
+            async with httpx.AsyncClient(verify=False, timeout=20.0) as client:
+                response = await client.get(
+                    f"{base_url.rstrip('/')}/rest/time", headers={"Authorization": f"Bearer {access_token}"}
+                )
             return response.status_code == 200
         except Exception as ex:
             logger.error(f"Error verifying bearer token: {ex}")

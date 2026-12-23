@@ -1,5 +1,9 @@
 # Release Notes
 
+## 4.7.2 - 2026-12-22
+
+- **Security fix.** `IoXWrapper.verify_bearer_token` could report an invalid token as valid, because it asked the hub over the internal Unix socket, which does not check credentials. It now takes the address to ask as a second argument, `verify_bearer_token(access_token, base_url)`, and connects to it on a fresh client. **Upgrade note:** the signature changed, so use eisy-ai 2.7.6 or later. An older eisy-ai running this version fails every MCP request.
+
 ## 4.7.1 - 2026-12-18
 
 - Teach developer mode about a property's optional `hide` field. A nodedef property with `"hide": true` is kept out of the UI but is still stored, usable in program conditions and usable as a command parameter's `init` source; many nodes use it for `ERR`, which drives the error badge. The plugin-authoring prompt did not mention it (only the design docs and the JSON schema did), so the model had to search the web to learn it. It now describes `hide` with its use cases (hidden `init` values, program-only values, a visible Formatted-Date backed by hidden Year/Month/Day) and says never to hide a nodedef's `ST` property. The text sits in the agent-guide block, so generated plugins' `docs/nucore_agent_guide.md` gets it too; the customer-mode prompt is unchanged. Reported by Javier Refuerzo.
