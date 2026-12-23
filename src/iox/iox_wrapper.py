@@ -1963,10 +1963,12 @@ class IoXWrapper(NuCoreInterface):
         API:
         POST /api/jwt/logout
         {"refreshToken": <refresh_token>, "accessToken": <access_token>}
+        ``accessToken`` is optional, but the hub answers 400 to ``null``.
         """
-        return await self._hub_auth_post(
-            base_url, "/api/jwt/logout", {"refreshToken": refresh_token, "accessToken": access_token}
-        )
+        body = {"refreshToken": refresh_token}
+        if access_token:
+            body["accessToken"] = access_token
+        return await self._hub_auth_post(base_url, "/api/jwt/logout", body)
 
     # ------------------------------------------------------------------
     # Plugin management

@@ -234,6 +234,21 @@ async def test_logout_sends_refresh_and_access_token_body():
 
 
 @pytest.mark.asyncio
+async def test_logout_without_access_token_omits_the_field():
+    # eisy-ui answers 400 to "accessToken": null and then revokes nothing.
+    _RecordingHandler.response_status = 200
+    _RecordingHandler.response_body = json.dumps({"successful": True, "data": None}).encode()
+    server = _start_server()
+    wrapper = _bare_wrapper()
+    base_url = f"http://127.0.0.1:{server.server_port}"
+    try:
+        await wrapper.logout("RT1", base_url)
+        assert json.loads(_RecordingHandler.last_body) == {"refreshToken": "RT1"}
+    finally:
+        await _teardown(server, wrapper)
+
+
+@pytest.mark.asyncio
 async def test_logout_unreachable_is_none():
     wrapper = _bare_wrapper()
     result = await wrapper.logout("RT1", "http://127.0.0.1:1")

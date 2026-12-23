@@ -1,5 +1,9 @@
 # Release Notes
 
+## 4.7.3 - 2026-12-22
+
+- Fix `IoXWrapper.logout` not revoking the refresh token when no access token is given. It sent `"accessToken": null`, which eisy-ui rejects with 400. The field is now left out. eisy-ai's MCP `/revoke` calls it this way.
+
 ## 4.7.2 - 2026-12-22
 
 - **Security fix.** `IoXWrapper.verify_bearer_token` could report an invalid token as valid, because it asked the hub over the internal Unix socket, which does not check credentials. It now takes the address to ask as a second argument, `verify_bearer_token(access_token, base_url)`, and connects to it on a fresh client. **Upgrade note:** the signature changed, so use eisy-ai 2.7.6 or later. An older eisy-ai running this version fails every MCP request.
