@@ -280,6 +280,17 @@ async def test_ai_tool_without_matching_helper_is_rejected(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_ai_enabled_without_custom_request_handler_is_rejected(tmp_path):
+    args = _base_args(
+        server_entry={"name": "AcmePool", "ai_enabled": True, "aiTools": [{"name": "get_dates", "description": "x"}]},
+        override_bodies={"_get_dates": "def _get_dates(self, payload):\n    return {}\n"},
+    )
+    result = await _generate(tmp_path, args)
+    assert "handle_custom_request" in result["error"]
+    assert not (tmp_path / "acme_pool").exists()
+
+
+@pytest.mark.asyncio
 async def test_ai_tools_without_ai_enabled_is_rejected(tmp_path):
     args = _base_args(server_entry={"name": "AcmePool", "aiTools": [{"name": "get_dates", "description": "x"}]})
     result = await _generate(tmp_path, args)

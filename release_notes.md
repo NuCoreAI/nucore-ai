@@ -1,5 +1,11 @@
 # Release Notes
 
+## 4.7.4 - 2026-12-25
+
+- Teach developer mode about a plugin's AI tools. `generate_plugin_scaffold` accepted `ai_enabled`, `aiPrompt` and `aiTools`, but the plugin-authoring prompt never explained them, or how `handle_custom_request` receives and answers a call. It now says AI tools are off by default (nodes already cover reading and control), when to turn them on, what goes in `aiPrompt` and `aiTools`, the request shape, and that every path must reply. The text sits in the agent-guide block, so generated plugins' `docs/nucore_agent_guide.md` gets it too (`regenerate_plugin_boilerplate` refreshes it on an existing plugin); the customer-mode prompt is unchanged.
+- `generate_plugin_scaffold` now rejects `server_entry.ai_enabled` without a `handle_custom_request` entry in `override_bodies`. It used to write an empty stub that never replied, so every call to the plugin's tools waited until it timed out. **Upgrade note:** an AI-enabled plugin with no handler must supply one on its next `generate_plugin_scaffold`.
+- The example runtime config now uses `claude-sonnet-5-6` instead of `claude-sonnet-5-5`.
+
 ## 4.7.3 - 2026-12-22
 
 - Fix `IoXWrapper.logout` not revoking the refresh token when no access token is given. It sent `"accessToken": null`, which eisy-ui rejects with 400. The field is now left out. eisy-ai's MCP `/revoke` calls it this way.

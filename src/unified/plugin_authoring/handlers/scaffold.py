@@ -641,7 +641,9 @@ def _validate_override_keys(
     silently discard every value the customer enters in the typed-params
     config UI. *file_manager_enabled* (``server_entry.fileManager``) requires
     ``FILES_OVERRIDE_METHOD`` present for the same reason: a no-op default
-    would silently ignore every change a customer makes under ``files/``."""
+    would silently ignore every change a customer makes under ``files/``.
+    *ai_enabled* requires ``AI_REQUEST_OVERRIDE_METHOD`` present too: a no-op
+    default would never reply to a tool call."""
     allowed = set(plugin_skeleton.BASE_OVERRIDE_METHODS)
     allowed.update(new_command_override_names)
     if ai_enabled:
@@ -665,6 +667,12 @@ def _validate_override_keys(
         missing_helpers = helper_names - set(override_bodies)
         if missing_helpers:
             return f"aiTools declared without a matching override_bodies helper: {sorted(missing_helpers)}"
+        if plugin_skeleton.AI_REQUEST_OVERRIDE_METHOD not in override_bodies:
+            return (
+                "server_entry.ai_enabled is true but override_bodies has no "
+                f"'{plugin_skeleton.AI_REQUEST_OVERRIDE_METHOD}' entry -- without one, calls to this "
+                "plugin's tools never get a reply"
+            )
     if webhook_enabled and plugin_skeleton.WEBHOOK_OVERRIDE_METHOD not in override_bodies:
         return (
             "server_entry.webhook_enabled is true but override_bodies has no "
