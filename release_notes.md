@@ -1,5 +1,12 @@
 # Release Notes
 
+## 4.7.5 - 2026-12-29
+
+- Fix updating a plugin wiping code that wasn't resent. `generate_plugin_scaffold` rebuilt the plugin from the call's arguments alone, so changing only `custom_param_docs` replaced `start`, `shortPoll` and the other methods with empty stubs, and overwrote the copy in `generation_inputs.json` too. The plugin still showed Connected but stopped updating. Omitted `override_bodies`, `node_classes` and `tests` entries, `custom_param_docs`, `custom_typed_params`, `version`, `controller_class` and `controller_module` now keep their stored values. An empty string removes an entry. `profile`, `server_entry` and `readme_body` are still replaced by what is sent.
+- A plugin with a `plugin.py` but no readable `generation_inputs.json` is now refused unless the call sends `override_bodies`.
+- A stored method the plugin no longer uses stays on record and is listed under `unused_overrides`.
+- **Already affected:** this does not restore code already replaced by stubs. Recover it from a backup, git, a packaged archive or the chat history.
+
 ## 4.7.4 - 2026-12-25
 
 - Teach developer mode about a plugin's AI tools. `generate_plugin_scaffold` accepted `ai_enabled`, `aiPrompt` and `aiTools`, but the plugin-authoring prompt never explained them, or how `handle_custom_request` receives and answers a call. It now says AI tools are off by default (nodes already cover reading and control), when to turn them on, what goes in `aiPrompt` and `aiTools`, the request shape, and that every path must reply. The text sits in the agent-guide block, so generated plugins' `docs/nucore_agent_guide.md` gets it too (`regenerate_plugin_boilerplate` refreshes it on an existing plugin); the customer-mode prompt is unchanged.

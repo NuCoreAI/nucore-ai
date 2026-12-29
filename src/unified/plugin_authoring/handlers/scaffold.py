@@ -627,6 +627,7 @@ def _validate_override_keys(
     file_manager_enabled: bool,
     custom_typed_params_enabled: bool,
     new_command_override_names: set[str],
+    sent_names: set[str] | None = None,
 ) -> str | None:
     """Returns an error message, or ``None`` if ``override_bodies``' keys
     are exactly the allowed set for this spec (guard 5). *new_command_
@@ -658,7 +659,8 @@ def _validate_override_keys(
     if custom_typed_params_enabled:
         allowed.add(plugin_skeleton.CUSTOM_TYPED_DATA_OVERRIDE_METHOD)
 
-    unknown = set(override_bodies) - allowed
+    # A stored body the plugin no longer uses (feature turned off) isn't an error; a sent one is.
+    unknown = (set(override_bodies) if sent_names is None else sent_names) - allowed
     if unknown:
         return f"override_bodies contains unknown method name(s): {sorted(unknown)}"
 
@@ -932,6 +934,42 @@ def _context_entry(*, iteration_note: str, sources: list[dict[str, Any]] | None 
     return entry + "\n"
 
 
+def _carry_forward_inputs(plugin_dir: Path, args: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+    """Fills what an update left out from the plugin's stored generation inputs, so code that wasn't
+    resent is neither stubbed nor dropped. An empty value in a by-key input removes that entry."""
+    try:
+        stored = json.loads((plugin_dir / _GENERATION_INPUTS_FILENAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        stored = None
+    if not isinstance(stored, dict):
+        if (plugin_dir / _PLUGIN_FILENAME).is_file() and not args.get("override_bodies"):
+            return args, (
+                f"this plugin has a {_PLUGIN_FILENAME} but no readable {_GENERATION_INPUTS_FILENAME}, so its "
+                "existing code can't be carried over -- read plugin_py with read_generated_plugin and send "
+                "every method that must be kept in override_bodies"
+            )
+        stored = {}
+
+    merged = dict(args)
+    for key in ("override_bodies", "node_classes", "tests"):
+        sent = _coerce_json_object(args[key]) if args.get(key) else {}
+        if sent is None:
+            continue  # left as sent, so the type check below still reports it
+        combined = {**(stored.get(key) or {}), **sent}
+        merged[key] = {name: source for name, source in combined.items() if source not in (None, "")}
+
+    for key in ("custom_typed_params", "controller_class", "controller_module", "version"):
+        if merged.get(key) in (None, ""):
+            merged[key] = stored.get(key)
+
+    # Docs that explained customParams go away with them; anything else is kept.
+    had_params = (stored.get("server_entry") or {}).get("customParams")
+    has_params = (_coerce_json_object(args.get("server_entry")) or {}).get("customParams")
+    if merged.get("custom_param_docs") is None and (has_params or not had_params):
+        merged["custom_param_docs"] = stored.get("custom_param_docs")
+    return merged, None
+
+
 async def generate_plugin_scaffold(
     nucore_interface: NuCoreInterface,
     args: dict[str, Any],
@@ -999,6 +1037,14 @@ async def generate_plugin_scaffold(
         if ledger.web_search_available:
             hint += ", or a web search (a dedicated tool when offered, or your own native search otherwise)"
         return {"error": f"no evidence gathered this session -- {hint} must find something before a scaffold can be generated"}
+
+    sent_test_names = set(_coerce_json_object(args.get("tests")) or {})
+    sent_override_names = {
+        name for name, body in (_coerce_json_object(args.get("override_bodies")) or {}).items() if body not in (None, "")
+    }
+    args, carry_error = _carry_forward_inputs(plugin_dir, args)
+    if carry_error:
+        return {"error": carry_error}
 
     # Guard 4
     raw_profile = _coerce_json_object(args.get("profile"))
@@ -1166,6 +1212,7 @@ async def generate_plugin_scaffold(
         file_manager_enabled=file_manager,
         custom_typed_params_enabled=bool(custom_typed_params),
         new_command_override_names=new_command_override_names,
+        sent_names=sent_override_names,
     )
     if key_error:
         return {"error": key_error}
@@ -1377,7 +1424,8 @@ async def generate_plugin_scaffold(
     for node_name, node_source in node_classes.items():
         candidate_files[plugin_dir / f"{node_name}.py"] = node_source
     for test_name, test_source in tests.items():
-        candidate_files[plugin_dir / "tests" / test_name] = test_source
+        if test_name in sent_test_names:  # a carried-over test stays as it is on disk
+            candidate_files[plugin_dir / "tests" / test_name] = test_source
     agent_writable, agent_skipped = agent_files.files_to_write(plugin_dir, entry.get("name") or location)
     candidate_files.update(agent_writable)
     if devd_file:
@@ -1440,6 +1488,9 @@ async def generate_plugin_scaffold(
         + [_CONTEXT_FILENAME, _SOURCES_FILENAME]
         + extra_dirs,
     }
+    unused_overrides = sorted(set(override_bodies) - actual_methods)
+    if unused_overrides:
+        result["unused_overrides"] = unused_overrides
     if agent_skipped:
         result["agent_files_skipped"] = agent_skipped
     if install_chmod_error is not None:

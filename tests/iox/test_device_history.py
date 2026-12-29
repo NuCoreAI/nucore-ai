@@ -11,6 +11,7 @@ connection.
 from __future__ import annotations
 
 import datetime
+import os
 import sqlite3
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -170,16 +171,6 @@ async def test_get_history_property_valid_on_only_one_of_several_devices_still_r
         }
     )
     result = await wrapper.get_device_history(["A", "B"], ["ST"])
-    assert result["successful"] is True
-
-
-@pytest.mark.asyncio
-async def test_get_history_wildcard_properties_skips_resolution_entirely():
-    # ["*"] must not go through resolve_property_id -- a device with no
-    # matching properties at all would otherwise hit the "not a known
-    # property" error path.
-    wrapper = _bare_wrapper({"A": _build_node("A", properties=[])})
-    result = await wrapper.get_device_history(["A"], ["*"], start="2026-01-01T00:00:00+00:00")
     assert result["successful"] is True
 
 
@@ -646,3 +637,46 @@ async def test_devlog_query_times_out_on_a_long_running_query(devlog_db, monkeyp
     rows, err = await iox_wrapper_module._run_devlog_sqlite_query(sql, datetime.timezone.utc)
     assert rows is None
     assert "timed out" in err
+
+
+# ------------------------------------------------------------------
+# Against the hub's actual DEVLOG.DB. No stand-in and no skip for a
+# missing database: that must stay a loud failure.
+# ------------------------------------------------------------------
+
+
+@pytest.fixture()
+def actual_devlog_db():
+    path = iox_wrapper_module._DEVLOG_DB_PATH
+    if not os.path.isfile(path):
+        pytest.fail(f"DEVICE HISTORY DATABASE DOES NOT EXIST (or is not visible to this user): {path}", pytrace=False)
+
+
+@pytest.mark.asyncio
+async def test_get_history_wildcard_properties_skips_resolution_entirely(actual_devlog_db):
+    # ["*"] must not go through resolve_property_id -- a device with no
+    # matching properties at all would otherwise hit the "not a known
+    # property" error path.
+    wrapper = _bare_wrapper({"A": _build_node("A", properties=[])})
+    result = await wrapper.get_device_history(["A"], ["*"], start="2026-01-01T00:00:00+00:00")
+    assert result["successful"] is True, result["data"]
+
+
+@pytest.mark.asyncio
+async def test_get_history_returns_real_rows_from_the_actual_database(actual_devlog_db):
+    newest = await _bare_wrapper({}).get_device_history(
+        sql="SELECT NodeAddress, ControlId, EventTime FROM DevLogEvents "
+        "WHERE NodeAddress != '' ORDER BY EventTime DESC LIMIT 1"
+    )
+    assert newest["successful"] is True, newest["data"]
+    if not newest["data"]:
+        pytest.skip("DEVLOG.DB has no events yet")
+    row = newest["data"][0]
+    address = row["NodeAddress"]
+    since = datetime.datetime.fromtimestamp(row["EventTime"], tz=datetime.timezone.utc).isoformat()
+
+    wrapper = _bare_wrapper({address: _build_node(address, properties=[])})
+    result = await wrapper.get_device_history([address], ["*"], start=since)
+
+    assert result["successful"] is True, result["data"]
+    assert row["ControlId"] in {group["property"] for group in result["data"]}

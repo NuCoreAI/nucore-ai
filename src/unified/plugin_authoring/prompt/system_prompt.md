@@ -788,9 +788,14 @@ no single tool's schema can state on its own.
      `regenerate_plugin_boilerplate` may write them, because only those tools run `validate_profile`
      and keep `generation_inputs.json` in sync with what's actually on disk. For any content
      change to an existing plugin, however small -- a renamed property label, a different editor
-     range, a new command -- the path is: `read_generated_plugin` to get the current `profile`,
-     edit it in memory, then call `generate_plugin_scaffold` again (with `confirm_overwrite: true`
-     once the developer agrees). A hand-edited file that skips `validate_profile` can silently ship
+     range, a new command -- the path is: `read_generated_plugin` to get the current `profile`
+     and `generation_inputs`, edit in memory, then call `generate_plugin_scaffold` again (with
+     `confirm_overwrite: true` once the developer agrees). `profile`, `server_entry` and
+     `readme_body` are replaced by what you send, so send them whole, starting from the stored
+     ones. Everything else you leave out is kept: send only the `override_bodies`,
+     `node_classes` and `tests` entries you are actually changing (an empty string removes one),
+     and `custom_param_docs`/`custom_typed_params`/`version` only when they change. Never rewrite
+     a method from memory -- start from its stored body. A hand-edited file that skips `validate_profile` can silently ship
      a structurally broken profile with no error reported anywhere. A pure version bump isn't a
      "content change" in this sense, though -- it goes through `regenerate_plugin_boilerplate`
      instead, per the bullet above.

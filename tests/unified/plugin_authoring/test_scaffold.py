@@ -2382,3 +2382,114 @@ async def test_install_sh_participates_in_overwrite_conflict_check(tmp_path):
     await _generate(tmp_path, _base_args())
     second = await _generate(tmp_path, _base_args())
     assert "install.sh" in second["conflicts"]
+
+
+# --- updates keep what the call leaves out ---
+
+_START_BODY = "    def start(self):\n        LOGGER.info('starting up')\n"
+_POLL_BODY = "    def shortPoll(self):\n        LOGGER.info('polling')\n"
+_NODE_CLASS = (
+    "import udi_interface\n\n\nclass Switch(udi_interface.Node):\n    id = 'switch'\n\n"
+    "    def don(self, command=None):\n        pass\n\n    commands = {'DON': don}\n"
+)
+
+
+def _full_args(**overrides):
+    args = _base_args(
+        server_entry={"name": "AcmePool", "customParams": {"host": ""}},
+        custom_param_docs="Old help text.",
+        override_bodies={"start": _START_BODY, "shortPoll": _POLL_BODY},
+        node_classes={"switch_node": _NODE_CLASS},
+        tests={"test_basic.py": "def test_ok():\n    assert True\n"},
+        version="2.3.0",
+    )
+    args.update(overrides)
+    return args
+
+
+def _update_args(**overrides):
+    args = _base_args(
+        server_entry={"name": "AcmePool", "customParams": {"host": ""}},
+        iteration_note="Update.",
+        confirm_overwrite=True,
+    )
+    del args["override_bodies"], args["tests"]
+    args.update(overrides)
+    return args
+
+
+def _stored_inputs(tmp_path):
+    return json.loads((tmp_path / "acme_pool" / "generation_inputs.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.asyncio
+async def test_help_text_update_keeps_everything_else(tmp_path):
+    assert "error" not in await _generate(tmp_path, _full_args())
+    test_file = tmp_path / "acme_pool" / "tests" / "test_basic.py"
+    test_file.write_text("# edited by the developer\n", encoding="utf-8")
+
+    result = await _generate(tmp_path, _update_args(custom_param_docs="New help text."))
+
+    assert "error" not in result
+    plugin_py = (tmp_path / "acme_pool" / "plugin.py").read_text(encoding="utf-8")
+    assert "starting up" in plugin_py and "polling" in plugin_py
+    assert "New help text." in plugin_py and "Old help text." not in plugin_py
+    assert "switch_node" in plugin_py
+    assert "2.3.0" in (tmp_path / "acme_pool" / "version.py").read_text(encoding="utf-8")
+    assert test_file.read_text(encoding="utf-8") == "# edited by the developer\n"
+    stored = _stored_inputs(tmp_path)
+    assert set(stored["override_bodies"]) == {"start", "shortPoll"}
+    assert set(stored["node_classes"]) == {"switch_node"}
+    assert set(stored["tests"]) == {"test_basic.py"}
+
+
+@pytest.mark.asyncio
+async def test_update_replaces_one_method_and_empty_string_removes(tmp_path):
+    assert "error" not in await _generate(tmp_path, _full_args())
+
+    new_start = "    def start(self):\n        LOGGER.info('new start')\n"
+    result = await _generate(tmp_path, _update_args(override_bodies={"start": new_start, "shortPoll": ""}))
+
+    assert "error" not in result
+    plugin_py = (tmp_path / "acme_pool" / "plugin.py").read_text(encoding="utf-8")
+    assert "new start" in plugin_py and "starting up" not in plugin_py
+    assert "polling" not in plugin_py
+    assert "Old help text." in plugin_py
+    assert set(_stored_inputs(tmp_path)["override_bodies"]) == {"start"}
+
+
+@pytest.mark.asyncio
+async def test_removing_custom_params_drops_their_docs(tmp_path):
+    assert "error" not in await _generate(tmp_path, _full_args())
+
+    result = await _generate(tmp_path, _update_args(server_entry={"name": "AcmePool"}))
+
+    assert "error" not in result
+    assert "Old help text." not in (tmp_path / "acme_pool" / "plugin.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_refuses_to_stub_code_when_stored_inputs_are_missing(tmp_path):
+    assert "error" not in await _generate(tmp_path, _full_args())
+    (tmp_path / "acme_pool" / "generation_inputs.json").unlink()
+    plugin_py = tmp_path / "acme_pool" / "plugin.py"
+    before = plugin_py.read_text(encoding="utf-8")
+
+    result = await _generate(tmp_path, _update_args(custom_param_docs="New help text."))
+
+    assert "generation_inputs.json" in result["error"]
+    assert plugin_py.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.asyncio
+async def test_method_of_a_disabled_feature_is_kept_on_record(tmp_path):
+    handler = "    def handle_files_changed(self, changes):\n        LOGGER.info('files changed')\n"
+    args = _full_args(server_entry={"name": "AcmePool", "customParams": {"host": ""}, "fileManager": True})
+    args["override_bodies"]["handle_files_changed"] = handler
+    assert "error" not in await _generate(tmp_path, args)
+
+    result = await _generate(tmp_path, _update_args())
+
+    assert result["unused_overrides"] == ["handle_files_changed"]
+    assert "files changed" not in (tmp_path / "acme_pool" / "plugin.py").read_text(encoding="utf-8")
+    assert "handle_files_changed" in _stored_inputs(tmp_path)["override_bodies"]
